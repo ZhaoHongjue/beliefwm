@@ -1,0 +1,64 @@
+[project]
+name = "beliefwm"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+authors = [
+    { name = "ZhaoHongjue", email = "hongjue2@illinois.edu" }
+]
+requires-python = ">=3.14,<3.15"
+dependencies = [
+    "matplotlib>=3.11.2",
+    "numpy>=2.3",
+    "scipy>=1.18.1",
+    "torch>=2.13.0",
+    "transformers>=5.16.1",
+]
+
+[project.scripts]
+beliefwm = "beliefwm:main"
+
+[project.optional-dependencies]
+vllm = [
+    "vllm>=0.32.0",
+]
+
+[build-system]
+requires = ["uv_build>=0.12.20,<0.13.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "mypy>=2.4.1",
+    "pytest>=9.2.0",
+    "ruff>=0.17.3",
+    "scipy-stubs>=1.18.1.1",
+]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "RUF"]
+
+[tool.mypy]
+strict = true
+# `datasets/` holds data symlinked from the old repo, not code of this project.
+exclude = ["^datasets/"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# pytest skips any folder named `build` by default; tests/data/build mirrors the
+# beliefwm.data.build package, so it is dropped from the skip list.
+norecursedirs = [".*", "*.egg", "dist", "node_modules", "venv"]
+
+[tool.uv]
+# Only this kind of machine runs the project; resolving for other platforms would
+# fail on vLLM's platform-specific pins for no benefit.
+environments = ["sys_platform == 'linux' and platform_machine == 'x86_64'"]
+
+# vLLM is an optional extra (`uv sync --extra vllm`); without it installed, mypy
+# has no module to read. It ships its own types when present.
+[[tool.mypy.overrides]]
+module = ["vllm", "vllm.*"]
+ignore_missing_imports = true

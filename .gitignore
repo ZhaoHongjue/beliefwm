@@ -1,0 +1,14 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+
+# Tool caches
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+
+# Datasets are symlinks into shared storage (see src/beliefwm/data/catalog.py),
+# except the GDELT downloads, which are small and exist nowhere else.
+/datasets/*
+!/datasets/gdelt/
