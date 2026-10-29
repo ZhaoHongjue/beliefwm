@@ -12,3 +12,6 @@ __pycache__/
 # except the GDELT downloads, which are small and exist nowhere else.
 /datasets/*
 !/datasets/gdelt/
+
+# Training runs and other generated results.
+/outputs/

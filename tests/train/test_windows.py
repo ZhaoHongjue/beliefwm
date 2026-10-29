@@ -1,0 +1,63 @@
+"""Tests for :mod:`beliefwm.train.windows`."""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+import torch
+
+from beliefwm.train.windows import WindowIndex
+
+# Posts at hours 0,1 (window 0), 3,4 (window 1), 9 (window 3); width 3h.
+TIMES = np.array([0, 3600, 3 * 3600, 4 * 3600, 9 * 3600, 9 * 3600 + 5], dtype=np.int64)
+USERS = np.array([7, 2, 5, 5, 1, 4], dtype=np.int64)
+EMBEDDINGS = np.arange(6 * 2, dtype=np.float16).reshape(6, 2)
+
+
+def _index(min_users: int = 1) -> WindowIndex:
+    return WindowIndex(EMBEDDINGS, TIMES, USERS, 3 * 3600, min_users=min_users)
+
+
+def test_windows_and_steps_skip_gaps() -> None:
+    index = _index()
+    assert index.starts.tolist() == [0, 3 * 3600, 9 * 3600]
+    assert index.users_per_window.tolist() == [2, 1, 2]
+    assert index.steps().tolist() == [0]  # window 1 -> 3 crosses the empty window 2
+
+
+def test_thin_windows_are_dropped() -> None:
+    index = _index(min_users=2)
+    assert index.starts.tolist() == [0, 9 * 3600]
+    assert index.steps().tolist() == []
+
+
+def test_posts_are_grouped_by_author_code() -> None:
+    window = _index().window(0)
+    assert window.rows.tolist() == [1, 0]  # author 2 before author 7
+    assert window.post_user.tolist() == [0, 1]
+    assert window.num_users == 2
+
+
+def test_chain_starts_need_every_intermediate_step() -> None:
+    index = _index()
+    steps = np.array([0, 1, 2, 4, 5], dtype=np.int64)
+    assert index.chain_starts(steps, 2).tolist() == [0, 1, 4]
+    assert index.chain_starts(steps, 3).tolist() == [0]
+
+
+def test_batch_and_transitions() -> None:
+    index = _index()
+    batch = index.batch(np.array([2, 0]), "cpu")
+    assert batch.num_windows == 2
+    assert batch.user_window.tolist() == [0, 0, 1, 1]
+    assert batch.post_user.tolist() == [0, 1, 2, 3]
+    assert torch.equal(batch.embeddings[0], torch.tensor([8.0, 9.0]))  # row 4, author 1
+    pair = index.transitions(np.array([0]), 1, "cpu")
+    assert (pair.source.num_users, pair.target.num_users, pair.stride) == (2, 1, 1)
+
+
+def test_inputs_are_checked() -> None:
+    with pytest.raises(ValueError, match="same posts"):
+        WindowIndex(EMBEDDINGS, TIMES[:3], USERS, 10)
+    with pytest.raises(ValueError, match="no posts"):
+        WindowIndex(EMBEDDINGS[:0], TIMES[:0], USERS[:0], 10)
