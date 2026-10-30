@@ -14,7 +14,9 @@ This repository is a clean rebuild of an earlier research codebase, carried over
 | [`loss`](src/beliefwm/loss/README.md) | The training losses: prediction, anti-collapse, user consistency | done |
 | [`model`](src/beliefwm/model/README.md) | `BeliefWMv1`: encoder + predictor + losses, without news | done |
 | [`train`](src/beliefwm/train/README.md) | Windows, the training loop, saving models | done |
-| evaluation | Forecast metrics and the classical baselines | not yet |
+| [`population`](src/beliefwm/population/README.md) | The forecasting target: each window's stance composition and histogram, from the LLM scores | done |
+| [`baselines`](src/beliefwm/baselines/README.md) | Classical forecasters: constant, persistence, ARIMA, noisy voter | done |
+| evaluation | Folds, forecast metrics, the world model against the baselines | not yet |
 | news as an action | Feeding news into the world model | not yet (see [notes on the old design](#news-in-the-earlier-codebase)) |
 
 ## How the pieces fit
@@ -126,6 +128,8 @@ src/beliefwm/
   loss/        losses: prediction, anti-collapse, user consistency
   model/       BeliefWMv1 and its batch types
   train/       windows, training loop, saving
+  population/  the forecasting target: stance composition and histogram per window
+  baselines/   classical forecasters of the population series
 scripts/       command-line entry points
 tests/         mirrors src/beliefwm
 datasets/      data (symlinks; not in git except gdelt/raw)
