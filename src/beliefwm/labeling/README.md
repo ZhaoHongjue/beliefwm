@@ -44,12 +44,21 @@ from beliefwm.labeling.scorer import EngineConfig, VLLMScorer
 from beliefwm.labeling.topics import get_topic
 
 spec = get_dataset("ukpolitics")
-scorer = VLLMScorer(get_model("qwen3-8b").hub_id, get_topic(spec.topic), engine_config=EngineConfig())
+scorer = VLLMScorer(
+    get_model("qwen3-8b").hub_id, get_topic(spec.topic), engine_config=EngineConfig()
+)
 model_dir = spec.scores_dir() / "qwen3-8b"
 
 # One process per GPU, each with its own shard; an interrupted shard resumes where it stopped.
-score_shard(spec.posts_path(), model_dir, scorer, topic_key=spec.topic,
-            model_slug="qwen3-8b", shard=0, num_shards=2)
+score_shard(
+    spec.posts_path(),
+    model_dir,
+    scorer,
+    topic_key=spec.topic,
+    model_slug="qwen3-8b",
+    shard=0,
+    num_shards=2,
+)
 # ... shard 1 on the other GPU, then:
 merge_shards(model_dir, 2)
 ```
@@ -65,8 +74,8 @@ from beliefwm.labeling.agreement import compare_all
 from beliefwm.labeling.gold import evaluate, read_gold
 
 spec = get_dataset("texasgun")
-scores = load_scores(spec.scores_dir())                 # {"glm4-9b": array, ...}
-pairs = compare_all(scores)                              # Pearson, Spearman, sign agreement, kappa
+scores = load_scores(spec.scores_dir())  # {"glm4-9b": array, ...}
+pairs = compare_all(scores)  # Pearson, Spearman, sign agreement, kappa
 
 gold = [item for item in read_gold(spec.gold_path()) if item.stratum == "random"]
 result = evaluate([item.rating for item in gold], scores["qwen3-8b"][[item.row for item in gold]])
@@ -86,7 +95,9 @@ from beliefwm.labeling.news_reaction import join_articles, mentions, rate_articl
 from beliefwm.labeling.scorer import EngineConfig, load_tokenizer, start_engine
 
 spec = get_dataset("uk_liz_truss")
-articles = [a for a in join_articles(read_news_chunks(spec.news_chunks_path())) if mentions(a, ["truss"])]
+articles = [
+    a for a in join_articles(read_news_chunks(spec.news_chunks_path())) if mentions(a, ["truss"])
+]
 engine = start_engine("Qwen/Qwen3-8B", EngineConfig(max_model_len=2048, enforce_eager=True))
 reactions = rate_articles(engine, load_tokenizer("Qwen/Qwen3-8B"), articles, subject="Liz Truss")
 ```

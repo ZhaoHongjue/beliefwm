@@ -44,10 +44,10 @@ Ask the catalog for paths instead of writing them by hand:
 from beliefwm.data.catalog import DATASETS, get_dataset
 
 spec = get_dataset("ukpolitics")
-spec.posts_path()         # datasets/ukpolitics/processed/ukpolitics_sample33.jsonl
-spec.embeddings_dir()     # datasets/ukpolitics/embeddings/ukpolitics_sample33
-spec.scores_dir()         # datasets/ukpolitics/scores/ukpolitics_sample33/liz_truss
-spec.topic, spec.role     # ("liz_truss", "news_effect")
+spec.posts_path()  # datasets/ukpolitics/processed/ukpolitics_sample33.jsonl
+spec.embeddings_dir()  # datasets/ukpolitics/embeddings/ukpolitics_sample33
+spec.scores_dir()  # datasets/ukpolitics/scores/ukpolitics_sample33/liz_truss
+spec.topic, spec.role  # ("liz_truss", "news_effect")
 spec.news_feed("gdelt_share").path
 [s.name for s in DATASETS]
 ```
@@ -78,11 +78,11 @@ from beliefwm.data.load.posts import read_posts
 from beliefwm.data.load.scores import load_scores
 
 spec = get_dataset("uk_liz_truss")
-posts = list(islice(read_posts(spec.posts_path()), 3))       # Post(time, userid, text)
+posts = list(islice(read_posts(spec.posts_path()), 3))  # Post(time, userid, text)
 
-store = EmbeddingStore.load(spec.embeddings_dir())           # embeddings are memory-mapped
-days = store.windows("1d")                                   # WindowSlice(index, start, end, rows)
-vectors = store.rows(days[0].rows)                           # only these rows are read
+store = EmbeddingStore.load(spec.embeddings_dir())  # embeddings are memory-mapped
+days = store.windows("1d")  # WindowSlice(index, start, end, rows)
+vectors = store.rows(days[0].rows)  # only these rows are read
 
 scores = load_scores(spec.scores_dir(), expected_rows=store.count)  # {"qwen3-8b": array, ...}
 news = read_reactions(DATASETS_ROOT / spec.news_feed("coling").path)

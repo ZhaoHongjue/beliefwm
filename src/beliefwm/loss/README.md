@@ -41,14 +41,16 @@ from beliefwm.loss.user_consistency import user_consistency
 from beliefwm.module.measure import Measure
 from beliefwm.module.pooling import user_means
 
-beliefs = torch.rand(200, 16)                       # posts of two windows
+beliefs = torch.rand(200, 16)  # posts of two windows
 post_user = torch.randint(0, 40, (200,))
-user_window = (torch.arange(40) >= 20).long()       # authors 0-19 in window 0, 20-39 in window 1
+user_window = (torch.arange(40) >= 20).long()  # authors 0-19 in window 0, 20-39 in window 1
 users = user_means(beliefs, post_user, 40)
 
 directions = unit_directions(16, 256, torch.Generator().manual_seed(0))
 prediction = sliced_wasserstein(Measure.uniform(users[:20]), users[20:], directions)
-anticollapse = rdmreg(beliefs, TargetConfig(), torch.Generator().manual_seed(1), np.random.default_rng(2))
+anticollapse = rdmreg(
+    beliefs, TargetConfig(), torch.Generator().manual_seed(1), np.random.default_rng(2)
+)
 consistency = user_consistency(beliefs, post_user, users, user_window, num_windows=2)
 ```
 

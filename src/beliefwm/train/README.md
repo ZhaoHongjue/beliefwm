@@ -22,9 +22,9 @@ from beliefwm.data.load.embeddings import EmbeddingStore
 from beliefwm.train.windows import WindowIndex
 
 index = WindowIndex.from_store(EmbeddingStore.load(get_dataset("texasgun").embeddings_dir()), "3h")
-index.num_windows, index.steps().size          # (296, 295)
-index.window(0)                                 # rows, post_user, num_users
-index.transitions(index.steps()[:4], stride=8, device="cpu")   # a TransitionBatch
+index.num_windows, index.steps().size  # (296, 295)
+index.window(0)  # rows, post_user, num_users
+index.transitions(index.steps()[:4], stride=8, device="cpu")  # a TransitionBatch
 ```
 
 ## The training loop
@@ -55,7 +55,7 @@ from beliefwm.train.trainer import train
 
 steps = index.steps()
 result = train(BeliefWMv1Config(), index, steps[: steps.size // 2], TrainConfig(device="cuda:1"))
-result.history[-1]               # EpochLosses(prediction, anticollapse, user_consistency)
+result.history[-1]  # EpochLosses(prediction, anticollapse, user_consistency)
 save_model(result.model, Path("outputs/run/model.pt"))
 model = load_model(Path("outputs/run/model.pt"))
 ```

@@ -58,14 +58,19 @@ index = WindowIndex.from_store(EmbeddingStore.load(get_dataset("texasgun").embed
 batch = index.transitions(np.arange(100, 108), stride=1, device="cpu")
 
 model = BeliefWMv1()
-terms = model.loss(batch, LossRandomness(torch.Generator().manual_seed(2), np.random.default_rng(1)))
-terms.values()                         # {"prediction": ..., "anticollapse": ..., "user_consistency": ...}
+terms = model.loss(
+    batch, LossRandomness(torch.Generator().manual_seed(2), np.random.default_rng(1))
+)
+terms.values()  # {"prediction": ..., "anticollapse": ..., "user_consistency": ...}
 torch.autograd.backward(terms.total)
 
 model.eval()
 window = index.window(200)
-crowd = model.crowd(torch.from_numpy(np.asarray(index.embeddings[window.rows], dtype=np.float32)),
-                    torch.from_numpy(window.post_user), window.num_users)
+crowd = model.crowd(
+    torch.from_numpy(np.asarray(index.embeddings[window.rows], dtype=np.float32)),
+    torch.from_numpy(window.post_user),
+    window.num_users,
+)
 future = model.rollout(crowd, horizon=8, generator=torch.Generator().manual_seed(0))
 ```
 

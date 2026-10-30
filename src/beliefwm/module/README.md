@@ -42,13 +42,13 @@ from beliefwm.module.predictor import DensityPredictor
 encoder = BeliefEncoder(EncoderConfig(belief_dim=16))
 predictor = DensityPredictor(belief_dim=16)
 
-embeddings = torch.randn(500, 384)                 # one window's posts
-post_user = torch.randint(0, 60, (500,))           # author slot of each post
+embeddings = torch.randn(500, 384)  # one window's posts
+post_user = torch.randint(0, 60, (500,))  # author slot of each post
 crowd = Measure.uniform(user_means(encoder(embeddings), post_user, num_users=60))
 
-next_crowd = predictor(crowd, torch.Generator().manual_seed(0))   # 60 moved + 128 reservoir points
+next_crowd = predictor(crowd, torch.Generator().manual_seed(0))  # 60 moved + 128 reservoir points
 smaller = next_crowd.resample(100, torch.Generator().manual_seed(1))
-predictor.summary()                                # turnover, diffusion, g, eigenvalues of A, b*
+predictor.summary()  # turnover, diffusion, g, eigenvalues of A, b*
 ```
 
 ## Checked against the old code

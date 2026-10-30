@@ -88,10 +88,10 @@ from beliefwm.train.trainer import train
 from beliefwm.train.windows import WindowIndex
 
 store = EmbeddingStore.load(get_dataset("texasgun").embeddings_dir())
-index = WindowIndex.from_store(store, "3h")            # 296 windows, 295 steps
+index = WindowIndex.from_store(store, "3h")  # 296 windows, 295 steps
 steps = index.steps()
 result = train(BeliefWMv1Config(), index, steps[: steps.size // 2], TrainConfig(device="cuda:1"))
-print(result.history[-1])                                # final epoch's mean losses
+print(result.history[-1])  # final epoch's mean losses
 ```
 
 ## Development
