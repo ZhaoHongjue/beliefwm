@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 from beliefwm.data.catalog import DatasetSpec, get_dataset, utc_date
-from beliefwm.population.load import load_series
+from beliefwm.population.load import load_post_stances, load_series
 
 DAY = 86400
 START = int(utc_date("2022-06-01").timestamp())
@@ -67,3 +67,14 @@ def test_since_drops_early_posts(tmp_path: Path, spec: DatasetSpec) -> None:
     _write_dataset(tmp_path, spec, times, gold=[])
     series = load_series(spec, "1d", root=tmp_path, since=utc_date("2022-06-01"))
     assert series.starts.tolist() == [START, START + DAY, START + 2 * DAY]
+
+
+def test_post_stances_align_with_the_store(tmp_path: Path, spec: DatasetSpec) -> None:
+    early = np.full(40, START - 400 * DAY)
+    times = np.concatenate([early, START + np.repeat(np.arange(3) * DAY, 80)])
+    _write_dataset(tmp_path, spec, times, gold=[])
+    stances = load_post_stances(spec, root=tmp_path, since=utc_date("2022-06-01"))
+    assert stances.shape == (280,)
+    assert np.isnan(stances[:40]).all()
+    assert np.isfinite(stances[40:]).all()
+    assert stances[40:].min() >= -1.0 and stances[40:].max() <= 1.0
