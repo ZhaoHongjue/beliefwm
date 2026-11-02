@@ -16,7 +16,7 @@ This repository is a clean rebuild of an earlier research codebase, carried over
 | [`train`](src/beliefwm/train/README.md) | Windows, the training loop, saving models | done |
 | [`population`](src/beliefwm/population/README.md) | The forecasting target: each window's stance composition and histogram, from the LLM scores | done |
 | [`baselines`](src/beliefwm/baselines/README.md) | Classical forecasters: constant, persistence, ARIMA, noisy voter | done |
-| evaluation | Folds, forecast metrics, the world model against the baselines | not yet |
+| [`evaluation`](src/beliefwm/evaluation/README.md) | Folds, forecast metrics, the world model's readouts; the world model against the baselines | done |
 | news as an action | Feeding news into the world model | not yet (see [notes on the old design](#news-in-the-earlier-codebase)) |
 
 ## How the pieces fit
@@ -96,6 +96,17 @@ result = train(BeliefWMv1Config(), index, steps[: steps.size // 2], TrainConfig(
 print(result.history[-1])  # final epoch's mean losses
 ```
 
+## Evaluating a model
+
+Score `BeliefWMv1` against the baselines on texasgun with three seeds; every fold trains a new model (cached under `--out`), about 30 minutes on GPU 1:
+
+```bash
+uv run python scripts/evaluate_belief_wm_v1.py --dataset texasgun \
+    --seeds 0 1 2 --device cuda:1 --out outputs/evaluation/texasgun
+```
+
+See [`evaluation`](src/beliefwm/evaluation/README.md) for the protocol, the forecasters and the results.
+
 ## Development
 
 Every change must pass:
@@ -130,6 +141,7 @@ src/beliefwm/
   train/       windows, training loop, saving
   population/  the forecasting target: stance composition and histogram per window
   baselines/   classical forecasters of the population series
+  evaluation/  out-of-sample scoring; the world model as a forecaster
 scripts/       command-line entry points
 tests/         mirrors src/beliefwm
 datasets/      data (symlinks; not in git except gdelt/raw)

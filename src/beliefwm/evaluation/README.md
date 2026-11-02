@@ -1,0 +1,113 @@
+# `beliefwm.evaluation` — scoring forecasters out of sample
+
+How well does a forecaster predict the [population series](../population/README.md) on windows it was not fitted on? This package fits the [classical baselines](../baselines/README.md) and the world model fold by fold, scores them one step ahead and in free runs, and turns the world model's crowds into the composition and histogram forecasts the scores need.
+
+```
+evaluation/
+├── folds.py        expanding-window folds, free-run origins
+├── metrics.py      composition W1, histogram W1 and MMD, class and net-stance MSE
+├── forecaster.py   Forecaster: what a scored model must provide
+├── harness.py      evaluate_model: fit every fold, score one step and free runs
+├── report.py       scores as JSON and as a table
+├── readout.py      ridge readouts; forward chains that choose their strength
+├── reversion.py    the reversion base, and ReversionBaseline (the base alone)
+├── transport.py    stance map and the drift-moved histogram forecast
+├── crowds.py       a trained model applied to every window: crowds, states, pushes
+└── world_model.py  BeliefWMv1 as a forecaster, its control, per-fold training cache
+```
+
+The command-line entry point is [`scripts/evaluate_belief_wm_v1.py`](../../../scripts/evaluate_belief_wm_v1.py).
+
+## The protocol
+
+- **Folds.** The first half of the steps is the first training block; the rest is split into five test blocks, and fold `k` trains on everything before its block (texasgun: 147, 176, 206, 235, 265 training steps). Time order is never broken.
+- **One step.** Every test window is forecast from the observed window before it.
+- **Free run.** From up to 40 origins spread over each test block, the forecaster sees the origin once and feeds its own forecasts back for up to 24 windows; a run stops where the series has a gap. One-step scoring hands the truth back at every window and flatters anything with inertia; a free run makes the dynamics show themselves.
+- **Metrics**, per window: composition W1 (in class widths: misplacing mass one class over costs half as much as across the scale), histogram W1 (in stance units on `[-1, 1]`), histogram MMD (Gaussian kernel, bandwidth 0.25), the Dirichlet-multinomial log-likelihood of the class counts, and, for reference, class MSE and net-stance MSE. Pooled numbers average over every scored window of every fold; per-fold numbers are kept to show whether an advantage is steady.
+- **AIC and BIC** come from one more fit on all steps.
+
+Each fold is fitted once and serves both kinds of scoring.
+
+## The world model as a forecaster
+
+The world model predicts a cloud of beliefs, not a composition. Two readouts translate, both refitted per fold on training windows only, with every choice (ridge strength, reversion member, transport knobs) made on **forward chains** inside the training steps — fit on a prefix, validate on the slice after it — never on a test window:
+
+- **Composition** = the **reversion base** (shares relax toward an attractor; one of three estimators, chosen on the chains) **plus a ridge correction** of its log-ratio coordinates, read off the pushed crowd's per-dimension mean and variance. "No correction" is on the menu, and the chains often pick it.
+- **Histogram**: a ridge **stance map** sends each user's belief to a stance. Each observed user of the source window moves by the stance change the predictor's drift implies for their belief, shrunk by a factor chosen on the chains (0 = not moved), and the moved histogram is blended toward the training histogram (people leaving and arriving).
+
+Every fold trains a **new model from scratch** on its training steps — a belief space that had seen its test windows would win by leakage. Stance scores never reach the encoder or the predictor. Trained models are cached on disk by configuration, training steps and data, so re-scoring never retrains.
+
+Three forecasters separate what the world model adds:
+
+| Forecaster | Composition | Histogram |
+|---|---|---|
+| `reversion-base` | the reversion base alone | observed histogram, renewed |
+| `readout-current` | base + correction read off the crowd **before** the push (frozen in a free run) | observed histogram, renewed |
+| `belief-wm-v1` | base + correction read off the **pushed** crowd | observed users moved by the drift, renewed |
+
+The gap from `reversion-base` to `readout-current` is what the belief space adds; the gap from `readout-current` to `belief-wm-v1` is what pushing adds.
+
+## Usage
+
+```bash
+uv run python scripts/evaluate_belief_wm_v1.py --dataset texasgun \
+    --seeds 0 1 2 --device cuda:1 --out outputs/evaluation/texasgun
+```
+
+Trains 6 models per seed (five folds and all steps; about 1.5 minutes each on an RTX A5000), scores the four baselines, `reversion-base`, `readout-current` and `belief-wm-v1`, logs a table per seed and writes `report.json`. Options: `--window`, `--min-users`, `--belief-dim`, `--epochs`, `--stride-mix` (the training recipe), `--folds`, `--horizon`, `--max-origins` (the scoring).
+
+From Python:
+
+```python
+from beliefwm.baselines.noisy_voter import NoisyVoterBaseline
+from beliefwm.data.catalog import get_dataset
+from beliefwm.data.load.embeddings import EmbeddingStore
+from beliefwm.evaluation.harness import evaluate_model
+from beliefwm.evaluation.report import score_table
+from beliefwm.evaluation.world_model import TrainedModels, WorldModelForecaster, WorldModelRuns
+from beliefwm.model.config import BeliefWMv1Config
+from beliefwm.population.load import load_post_stances, load_series
+from beliefwm.train.config import TrainConfig
+from beliefwm.train.windows import WindowIndex
+
+spec = get_dataset("texasgun")
+series = load_series(spec, "3h")
+index = WindowIndex.from_store(EmbeddingStore.load(spec.embeddings_dir()), "3h")
+source = TrainedModels(index, BeliefWMv1Config(), TrainConfig(device="cuda:1"))
+runs = WorldModelRuns(source, index, series, load_post_stances(spec))
+scores = [
+    evaluate_model(model, series) for model in (NoisyVoterBaseline(), WorldModelForecaster(runs))
+]
+print(score_table(scores))
+```
+
+The window index must cut the same windows as the series; a dataset that needs `since` (ruwar) cannot be evaluated yet, because `WindowIndex` has no date filter.
+
+## Checked against the old code
+
+- **The harness.** The four baselines scored by the new harness and by the old one on texasgun (3 h), ruwar (6 h, since 2022-01-01) and ukpolitics (1 day): every pooled and per-fold one-step number, every free-run curve, AIC and BIC — 6,420 numbers, bit for bit.
+- **The readouts**, on the six models the old code trained for texasgun seed 0 (loaded into `BeliefWMv1`), against the old code run on the same six:
+  - `readout-current`: every forecast array and every score bit for bit.
+  - `belief-wm-v1`: one-step scores agree to 2e-9 and histogram forecasts bit for bit. Free runs differ in fold 2, the only fold whose correction was kept: the linear field now pulls toward the crowd's **weighted** mean, and a free-running crowd carries unequal weights (see the top-level README). With the old unweighted mean patched back in, every array matches bit for bit. The change moves the mean free-run composition W1 from 0.1831 to 0.1869.
+  - `reversion-base` scores the same as `readout-current` on these models: in every fold the chains dropped the correction.
+
+## texasgun, trained by the new code
+
+Three seeds (`outputs/evaluation/texasgun`), every model trained by the new `train` package. One step: composition W1, histogram W1 and MMD, log-likelihood per window; free run: composition W1 averaged over the 24 leads.
+
+| Forecaster | class W1 | density W1 | density MMD | LL / window | free-run class W1 |
+|---|---|---|---|---|---|
+| constant | 0.2066 | 0.1440 | 0.1979 | −11.893 | 0.2012 |
+| persistence | 0.1093 | 0.0776 | 0.1146 | −10.726 | 0.2460 |
+| arima | 0.1075 | 0.1024 | 0.1453 | −10.645 | 0.1883 |
+| noisy-voter | 0.1112 | 0.0802 | 0.1129 | −10.687 | 0.1922 |
+| reversion-base | 0.1084 | 0.0757 | 0.1088 | −10.673 | 0.1876 |
+| readout-current (seeds 0 / 1 / 2) | 0.1095 / 0.1205 / 0.1080 | 0.0757 | 0.1088 | −10.706 / −10.975 / −10.672 | 0.1980 / 0.2418 / 0.1813 |
+| belief-wm-v1 (seeds 0 / 1 / 2) | 0.1097 / 0.1087 / 0.1080 | 0.0757 | 0.1088 | −10.708 / −10.698 / −10.670 | 0.1868 / 0.1836 / 0.1838 |
+| old learned (seeds 0 / 1 / 2) | 0.1087 / 0.1097 / 0.1083 | 0.0757 | 0.1088 | −10.691 / −10.755 / −10.678 | 0.1831 / 0.1844 / 0.1834 |
+
+The new models land where the old ones did. Read honestly, the table says the world model adds little beyond its own readout's base: in the fit on all steps every seed keeps no correction and does not move the histogram (shift scale 0), so `belief-wm-v1` scores within a few thousandths of `reversion-base`, ahead of it only in free runs (0.184–0.187 against 0.188), and its histogram scores are exactly the base's. `readout-current` shows the risk of a correction read off the unpushed crowd: in seed 1 the chains kept one that hurt badly on the test blocks.
+
+## Not here
+
+The belief-space diagnostics and pass/fail gates of the old report (dead dimensions, effective rank, split-half reliability, linear probes), the `embedding-ridge` control, the readout variants the final recipe did not use, the participation (volume) forecast and the news gate, and the figures.
