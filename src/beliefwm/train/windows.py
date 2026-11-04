@@ -1,10 +1,11 @@
 """Cutting a dataset into time windows and pairing them into training transitions.
 
-Posts are binned into fixed-width windows counted from the earliest post.
-Windows with too few distinct authors are dropped: their crowd is too thin to
-say anything about the population. A *step* is a retained window whose
-successor is the very next window in time; a transition across a gap left by a
-dropped window is not one step, so it is never trained on.
+Posts are binned into fixed-width windows counted from the earliest post kept
+(an optional ``since`` drops older posts first). Windows with too few distinct
+authors are dropped: their crowd is too thin to say anything about the
+population. A *step* is a retained window whose successor is the very next
+window in time; a transition across a gap left by a dropped window is not one
+step, so it is never trained on.
 
 Within a window, posts are ordered by author code and then by row, and authors
 get slots in code order -- the order the original implementation used, so the
@@ -14,6 +15,7 @@ same seed sees the same batches.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, Final
 
 import numpy as np
@@ -51,9 +53,11 @@ class WindowIndex:
         users: ``(N,)`` author codes.
         width: Window width in seconds.
         min_users: Drop windows with fewer distinct authors.
+        since: Drop posts before this moment; the first window starts at the
+            earliest post kept, as in :func:`beliefwm.population.load.load_series`.
 
     Raises:
-        ValueError: If the arrays differ in length or hold no posts.
+        ValueError: If the arrays differ in length or no post is kept.
     """
 
     def __init__(
@@ -64,18 +68,22 @@ class WindowIndex:
         width: int,
         *,
         min_users: int = DEFAULT_MIN_USERS,
+        since: datetime | None = None,
     ) -> None:
         if not embeddings.shape[0] == times.size == users.size:
             raise ValueError("embeddings, times and users must cover the same posts")
-        if times.size == 0:
+        kept = np.arange(times.size, dtype=np.int64)
+        if since is not None:
+            kept = np.flatnonzero(times >= int(since.timestamp())).astype(np.int64)
+        if kept.size == 0:
             raise ValueError("no posts to cut into windows")
         self.embeddings = embeddings
         self.width = width
-        origin = int(times.min())
-        ordinals = (times - origin) // width
-        order = np.lexsort((users, ordinals))
-        sorted_ordinals, self._users = ordinals[order], users[order]
-        self._rows = order.astype(np.int64)
+        origin = int(times[kept].min())
+        ordinals = (times[kept] - origin) // width
+        order = np.lexsort((users[kept], ordinals))
+        sorted_ordinals, self._users = ordinals[order], users[kept][order]
+        self._rows = kept[order]
         windows, first = np.unique(sorted_ordinals, return_index=True)
         last = np.append(first[1:], order.size)
         authors = np.array(
@@ -88,11 +96,23 @@ class WindowIndex:
 
     @classmethod
     def from_store(
-        cls, store: EmbeddingStore, width: str | int, *, min_users: int = DEFAULT_MIN_USERS
+        cls,
+        store: EmbeddingStore,
+        width: str | int,
+        *,
+        min_users: int = DEFAULT_MIN_USERS,
+        since: datetime | None = None,
     ) -> WindowIndex:
         """The windows of a dataset's embedding store (e.g. width ``"3h"``)."""
         seconds = parse_duration(width) if isinstance(width, str) else width
-        return cls(store.embeddings, store.times, store.userid_codes, seconds, min_users=min_users)
+        return cls(
+            store.embeddings,
+            store.times,
+            store.userid_codes,
+            seconds,
+            min_users=min_users,
+            since=since,
+        )
 
     @property
     def num_windows(self) -> int:

@@ -54,7 +54,7 @@ uv run python scripts/evaluate_belief_wm_v1.py --dataset texasgun \
     --seeds 0 1 2 --device cuda:1 --out outputs/evaluation/texasgun
 ```
 
-Trains 6 models per seed (five folds and all steps; about 1.5 minutes each on an RTX A5000), scores the four baselines, `reversion-base`, `readout-current` and `belief-wm-v1`, logs a table per seed and writes `report.json`. Options: `--window`, `--min-users`, `--belief-dim`, `--epochs`, `--stride-mix` (the training recipe), `--folds`, `--horizon`, `--max-origins` (the scoring).
+Trains 6 models per seed (five folds and all steps; about 1.5 minutes each on an RTX A5000), scores the four baselines, `reversion-base`, `readout-current` and `belief-wm-v1`, logs a table per seed and writes `report.json`. Options: `--window`, `--min-users`, `--since` (the windows), `--belief-dim`, `--prediction-slices`, `--epochs`, `--stride-mix` (the training recipe), `--folds`, `--horizon`, `--max-origins` (the scoring).
 
 From Python:
 
@@ -81,7 +81,13 @@ scores = [
 print(score_table(scores))
 ```
 
-The window index must cut the same windows as the series; a dataset that needs `since` (ruwar) cannot be evaluated yet, because `WindowIndex` has no date filter.
+The window index must cut the same windows as the series (the runs check this): a dataset that needs a date filter gets the same `since` in `load_series`, `load_post_stances` and `WindowIndex.from_store`. ruwar, with its own recipe (24-dimensional beliefs, 384 slices, stride 1 only):
+
+```bash
+uv run python scripts/evaluate_belief_wm_v1.py --dataset ruwar --window 6h \
+    --since 2022-01-01 --belief-dim 24 --prediction-slices 384 --stride-mix 1 \
+    --seeds 0 --device cuda:1 --out outputs/evaluation/ruwar
+```
 
 ## Checked against the old code
 
@@ -107,6 +113,22 @@ Three seeds (`outputs/evaluation/texasgun`), every model trained by the new `tra
 | old learned (seeds 0 / 1 / 2) | 0.1087 / 0.1097 / 0.1083 | 0.0757 | 0.1088 | −10.691 / −10.755 / −10.678 | 0.1831 / 0.1844 / 0.1834 |
 
 The new models land where the old ones did. Read honestly, the table says the world model adds little beyond its own readout's base: in the fit on all steps every seed keeps no correction and does not move the histogram (shift scale 0), so `belief-wm-v1` scores within a few thousandths of `reversion-base`, ahead of it only in free runs (0.184–0.187 against 0.188), and its histogram scores are exactly the base's. `readout-current` shows the risk of a correction read off the unpushed crowd: in seed 1 the chains kept one that hurt badly on the test blocks.
+
+## ruwar, trained by the new code
+
+Seed 0 (`outputs/evaluation/ruwar`; 6-hour windows from 2022-01-01, 24-dimensional beliefs, 384 slices, stride 1; about 3 hours on an RTX A5000 for the six models):
+
+| Forecaster | class W1 | density W1 | density MMD | LL / window | free-run class W1 |
+|---|---|---|---|---|---|
+| constant | 0.0889 | 0.0753 | 0.1095 | −12.821 | 0.0885 |
+| persistence | 0.0711 | 0.0595 | 0.0880 | −12.343 | 0.1178 |
+| arima | 0.0641 | 0.0572 | 0.0860 | −12.181 | 0.0876 |
+| noisy-voter | 0.0646 | 0.0542 | 0.0803 | −12.152 | 0.0875 |
+| reversion-base | 0.0639 | 0.0540 | 0.0798 | −12.155 | 0.0859 |
+| readout-current | 0.0639 | 0.0540 | 0.0798 | −12.155 | 0.0859 |
+| belief-wm-v1 | 0.0639 | 0.0540 | 0.0798 | −12.155 | 0.0859 |
+
+The old ruwar run (`ruwar-d24v3`) reported a one-step class RMSE of 0.05205, −12.155 per window and a free-run class MSE of 4.765e-3; the new run gives the same three numbers. Here the world model adds nothing at all: in every fold the chains drop the correction and the histogram is not moved, so both world-model forecasters are exactly `reversion-base` — which is why the old run's three seeds were identical, and why more seeds are not worth the GPU time.
 
 ## Not here
 

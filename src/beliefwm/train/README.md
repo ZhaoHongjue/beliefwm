@@ -12,9 +12,9 @@ The command-line entry point is [`scripts/train_belief_wm_v1.py`](../../../scrip
 
 ## Windows
 
-`WindowIndex` cuts a dataset's posts into fixed-width windows counted from the earliest post and drops windows with fewer than 30 distinct authors. A **step** is a window whose successor is the very next window in time; a pair across a gap left by a dropped window is never trained on. Within a window, posts are grouped by author code. Only the embeddings, post times and author codes are read — no stance scores.
+`WindowIndex` cuts a dataset's posts into fixed-width windows counted from the earliest post and drops windows with fewer than 30 distinct authors. An optional `since` drops older posts first, and the windows are then counted from the earliest post kept — ruwar needs `since=utc_date("2022-01-01")`, because its corpus holds a few back-filled posts from as early as 2009. A **step** is a window whose successor is the very next window in time; a pair across a gap left by a dropped window is never trained on. Within a window, posts are grouped by author code. Only the embeddings, post times and author codes are read — no stance scores.
 
-On texasgun at 3 hours: 296 windows, none dropped, 295 steps.
+On texasgun at 3 hours: 296 windows, none dropped, 295 steps. On ruwar at 6 hours from 2022-01-01: 1754 windows (103 dropped), 1753 steps.
 
 ```python
 from beliefwm.data.catalog import get_dataset
@@ -75,14 +75,15 @@ uv run python scripts/train_belief_wm_v1.py --dataset texasgun --train-fraction 
 | `--out` | (required) | output directory: `model.pt` and `training.json` |
 | `--window` | `3h` | window width |
 | `--min-users` | 30 | drop windows with fewer authors |
+| `--since` | none | drop posts before this UTC date, `YYYY-MM-DD` |
 | `--train-fraction` | 1.0 | train on this share of the steps, from the start |
-| `--belief-dim`, `--epochs`, `--stride-mix` | recipe | override the recipe |
+| `--belief-dim`, `--prediction-slices`, `--epochs`, `--stride-mix` | recipe | override the recipe |
 | `--seed`, `--device` | 0, `cpu` | |
 
 ## Checked against the old code
 
-- **Windows**: the 296 texasgun windows and 295 steps match the old ones post for post, including the order of posts and the author slots.
-- **Training**: two epochs on 40 texasgun steps, at stride 1 and with the 8/8/8/1 mix, give identical parameters and identical per-epoch losses (single CPU thread, old unweighted crowd mean).
+- **Windows**: the 296 texasgun windows and 295 steps match the old ones post for post, including the order of posts and the author slots; so do ruwar's 1754 windows and 1753 steps (6 hours, from 2022-01-01).
+- **Training**: two epochs on 40 steps, at stride 1 and with the 8/8/8/1 mix, give identical parameters and identical per-epoch losses (single CPU thread, old unweighted crowd mean) — on texasgun with the texasgun recipe, and on ruwar with 24-dimensional beliefs and 384 slices.
 - **A full run**: 60 epochs on texasgun's first half with the recipe took 1 min 45 s on an RTX A5000. Its loss curve tracks the old run's closely, ending at prediction 0.0728 / anti-collapse 0.0521 / user consistency 0.1737 against the old 0.0703 / 0.0515 / 0.1735; the small gap is expected from the weighted crowd mean and multithreaded arithmetic.
 
 ## Not here

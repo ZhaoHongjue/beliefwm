@@ -105,7 +105,7 @@ uv run python scripts/evaluate_belief_wm_v1.py --dataset texasgun \
     --seeds 0 1 2 --device cuda:1 --out outputs/evaluation/texasgun
 ```
 
-See [`evaluation`](src/beliefwm/evaluation/README.md) for the protocol, the forecasters and the results.
+ruwar uses 6-hour windows from 2022-01-01 and its own recipe (`--window 6h --since 2022-01-01 --belief-dim 24 --prediction-slices 384 --stride-mix 1`). See [`evaluation`](src/beliefwm/evaluation/README.md) for the protocol, the forecasters and the results.
 
 ## Development
 

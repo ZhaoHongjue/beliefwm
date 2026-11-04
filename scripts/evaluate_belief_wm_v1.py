@@ -9,6 +9,13 @@ Example (texasgun, three seeds, on GPU 1):
 
     uv run python scripts/evaluate_belief_wm_v1.py --dataset texasgun \\
         --seeds 0 1 2 --device cuda:1 --out outputs/evaluation/texasgun
+
+ruwar uses 6-hour windows from 2022-01-01 and its own recipe (24-dimensional
+beliefs, 384 slices, stride 1):
+
+    uv run python scripts/evaluate_belief_wm_v1.py --dataset ruwar --window 6h \\
+        --since 2022-01-01 --belief-dim 24 --prediction-slices 384 --stride-mix 1 \\
+        --seeds 0 --device cuda:1 --out outputs/evaluation/ruwar
 """
 
 from __future__ import annotations
@@ -25,7 +32,7 @@ from beliefwm.baselines.arima import ArimaBaseline
 from beliefwm.baselines.constant import ConstantBaseline
 from beliefwm.baselines.noisy_voter import NoisyVoterBaseline
 from beliefwm.baselines.persistence import PersistenceBaseline
-from beliefwm.data.catalog import get_dataset
+from beliefwm.data.catalog import get_dataset, utc_date
 from beliefwm.data.load.embeddings import EmbeddingStore
 from beliefwm.evaluation.folds import DEFAULT_FOLDS, DEFAULT_MAX_ORIGINS
 from beliefwm.evaluation.forecaster import Forecaster
@@ -54,8 +61,16 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--out", type=Path, required=True, help="Output directory.")
     parser.add_argument("--window", default="3h", help="Window width (default: 3h).")
     parser.add_argument("--min-users", type=int, default=DEFAULT_MIN_USERS)
+    parser.add_argument(
+        "--since",
+        type=utc_date,
+        default=None,
+        metavar="YYYY-MM-DD",
+        help="Drop posts before this UTC date (ruwar: 2022-01-01).",
+    )
     parser.add_argument("--seeds", type=int, nargs="+", default=[0])
     parser.add_argument("--belief-dim", type=int, default=None)
+    parser.add_argument("--prediction-slices", type=int, default=None)
     parser.add_argument("--epochs", type=int, default=None)
     parser.add_argument("--stride-mix", type=int, nargs="+", default=None)
     parser.add_argument("--folds", type=int, default=DEFAULT_FOLDS)
@@ -70,6 +85,8 @@ def configs(args: argparse.Namespace) -> tuple[BeliefWMv1Config, TrainConfig]:
     model_config = BeliefWMv1Config()
     if args.belief_dim is not None:
         model_config = replace(model_config, encoder=EncoderConfig(belief_dim=args.belief_dim))
+    if args.prediction_slices is not None:
+        model_config = replace(model_config, prediction_slices=args.prediction_slices)
     train_config = TrainConfig(device=args.device)
     if args.epochs is not None:
         train_config = replace(train_config, epochs=args.epochs)
@@ -85,11 +102,14 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parse_args(argv)
     spec = get_dataset(args.dataset)
-    series = load_series(spec, args.window, min_users=args.min_users)
+    series = load_series(spec, args.window, min_users=args.min_users, since=args.since)
     index = WindowIndex.from_store(
-        EmbeddingStore.load(spec.embeddings_dir()), args.window, min_users=args.min_users
+        EmbeddingStore.load(spec.embeddings_dir()),
+        args.window,
+        min_users=args.min_users,
+        since=args.since,
     )
-    stances = load_post_stances(spec)
+    stances = load_post_stances(spec, since=args.since)
     model_config, train_config = configs(args)
     scoring = {"folds": args.folds, "horizon": args.horizon, "max_origins": args.max_origins}
     logger.info("%s: %s", spec.name, json.dumps(series.summary()))
@@ -118,6 +138,7 @@ def main(argv: list[str] | None = None) -> int:
     report: dict[str, Any] = {
         "dataset": spec.name,
         "window": args.window,
+        "since": None if args.since is None else args.since.date().isoformat(),
         "series": series.summary(),
         "scoring": scoring,
         "model": asdict(model_config),

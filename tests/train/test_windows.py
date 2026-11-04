@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 import numpy as np
 import pytest
 import torch
@@ -56,8 +58,32 @@ def test_batch_and_transitions() -> None:
     assert (pair.source.num_users, pair.target.num_users, pair.stride) == (2, 1, 1)
 
 
+def test_since_drops_early_posts_and_keeps_store_rows() -> None:
+    since = datetime.fromtimestamp(3 * 3600, tz=UTC)
+    index = WindowIndex(EMBEDDINGS, TIMES, USERS, 3 * 3600, min_users=1, since=since)
+    assert index.starts.tolist() == [3 * 3600, 9 * 3600]  # counted from hour 3
+    assert index.window(0).rows.tolist() == [2, 3]
+    assert index.window(1).rows.tolist() == [4, 5]
+
+
+def test_since_moves_the_window_origin() -> None:
+    since = datetime.fromtimestamp(3600, tz=UTC)
+    index = WindowIndex(EMBEDDINGS, TIMES, USERS, 3 * 3600, min_users=1, since=since)
+    assert index.starts.tolist() == [3600, 4 * 3600, 7 * 3600]  # posts at 1,3 | 4 | 9 h
+    assert index.steps().tolist() == [0, 1]
+
+
+def test_no_since_keeps_every_post() -> None:
+    since = datetime.fromtimestamp(0, tz=UTC)
+    index = WindowIndex(EMBEDDINGS, TIMES, USERS, 3 * 3600, min_users=1, since=since)
+    assert index.starts.tolist() == _index().starts.tolist()
+    assert index.window(2).rows.tolist() == _index().window(2).rows.tolist()
+
+
 def test_inputs_are_checked() -> None:
     with pytest.raises(ValueError, match="same posts"):
         WindowIndex(EMBEDDINGS, TIMES[:3], USERS, 10)
     with pytest.raises(ValueError, match="no posts"):
         WindowIndex(EMBEDDINGS[:0], TIMES[:0], USERS[:0], 10)
+    with pytest.raises(ValueError, match="no posts"):
+        WindowIndex(EMBEDDINGS, TIMES, USERS, 10, since=datetime.fromtimestamp(10**6, tz=UTC))

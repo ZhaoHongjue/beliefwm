@@ -19,7 +19,7 @@ import sys
 from dataclasses import asdict, replace
 from pathlib import Path
 
-from beliefwm.data.catalog import get_dataset
+from beliefwm.data.catalog import get_dataset, utc_date
 from beliefwm.data.load.embeddings import EmbeddingStore
 from beliefwm.model.config import BeliefWMv1Config
 from beliefwm.module.encoder import EncoderConfig
@@ -39,12 +39,20 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--window", default="3h", help="Window width (default: 3h).")
     parser.add_argument("--min-users", type=int, default=DEFAULT_MIN_USERS)
     parser.add_argument(
+        "--since",
+        type=utc_date,
+        default=None,
+        metavar="YYYY-MM-DD",
+        help="Drop posts before this UTC date (ruwar: 2022-01-01).",
+    )
+    parser.add_argument(
         "--train-fraction",
         type=float,
         default=1.0,
         help="Share of steps to train on, from the start.",
     )
     parser.add_argument("--belief-dim", type=int, default=None)
+    parser.add_argument("--prediction-slices", type=int, default=None)
     parser.add_argument("--epochs", type=int, default=None)
     parser.add_argument("--stride-mix", type=int, nargs="+", default=None)
     parser.add_argument("--seed", type=int, default=0)
@@ -63,7 +71,10 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     spec = get_dataset(args.dataset)
     index = WindowIndex.from_store(
-        EmbeddingStore.load(spec.embeddings_dir()), args.window, min_users=args.min_users
+        EmbeddingStore.load(spec.embeddings_dir()),
+        args.window,
+        min_users=args.min_users,
+        since=args.since,
     )
     steps = index.steps()
     used = steps[: int(steps.size * args.train_fraction)]
@@ -79,6 +90,8 @@ def main(argv: list[str] | None = None) -> int:
     model_config = BeliefWMv1Config()
     if args.belief_dim is not None:
         model_config = replace(model_config, encoder=EncoderConfig(belief_dim=args.belief_dim))
+    if args.prediction_slices is not None:
+        model_config = replace(model_config, prediction_slices=args.prediction_slices)
     train_config = TrainConfig(seed=args.seed, device=args.device)
     if args.epochs is not None:
         train_config = replace(train_config, epochs=args.epochs)
@@ -91,6 +104,7 @@ def main(argv: list[str] | None = None) -> int:
     record = {
         "dataset": spec.name,
         "window": args.window,
+        "since": None if args.since is None else args.since.date().isoformat(),
         "min_users": args.min_users,
         "windows": index.num_windows,
         "steps": int(steps.size),
