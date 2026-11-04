@@ -67,6 +67,24 @@ class WindowBatch:
 
 
 @dataclass(frozen=True, slots=True)
+class VolumeBatch:
+    """How many people each pair's windows had, for the mass head.
+
+    Attributes:
+        log_users: ``(B,)`` source windows' log active users.
+        change: ``(B,)`` observed change of log active users from source to
+            target (computed in double precision before the cast).
+        phase: ``(B, 4)`` target windows' calendar phase.
+        action: ``(B, A)`` the news acting on each source's first push, or ``None``.
+    """
+
+    log_users: Tensor
+    change: Tensor
+    phase: Tensor
+    action: Tensor | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class TransitionBatch:
     """Pairs of windows: target window ``i`` comes ``stride`` windows after source ``i``.
 
@@ -75,11 +93,13 @@ class TransitionBatch:
         target: The windows the pushed crowds are compared with.
         stride: Windows between a source and its target; the crowd is pushed
             this many times before the comparison.
+        volume: Active users of the pairs, for a model with a mass head.
     """
 
     source: WindowBatch
     target: WindowBatch
     stride: int = 1
+    volume: VolumeBatch | None = None
 
     def __post_init__(self) -> None:
         """Check that sources and targets pair up.

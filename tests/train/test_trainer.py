@@ -7,9 +7,11 @@ from pathlib import Path
 import numpy as np
 import pytest
 import torch
+from numpy.typing import NDArray
 
 from beliefwm.loss.anticollapse import TargetConfig
-from beliefwm.model.config import BeliefWMv1Config
+from beliefwm.model.belief_wm_v2 import BeliefWMv2
+from beliefwm.model.config import BeliefWMv1Config, BeliefWMv2Config
 from beliefwm.module.encoder import EncoderConfig
 from beliefwm.module.predictor import PredictorConfig
 from beliefwm.train.config import TrainConfig
@@ -72,3 +74,52 @@ def test_load_rejects_other_files(tmp_path: Path) -> None:
     torch.save({"format": "other"}, tmp_path / "x.pt")
     with pytest.raises(ValueError, match="not a saved"):
         load_model(tmp_path / "x.pt")
+
+
+V2 = BeliefWMv2Config(base=MODEL, action_dim=3)
+
+
+def _actions(index: WindowIndex) -> NDArray[np.float32]:
+    return np.random.default_rng(1).normal(size=(index.num_windows, 3)).astype(np.float32)
+
+
+def _growing_index() -> WindowIndex:
+    """Six one-hour windows of 2, 3, 4, 2, 3, 4 authors with two posts each."""
+    rng = np.random.default_rng(0)
+    sizes = [2, 3, 4, 2, 3, 4]
+    times = np.concatenate(
+        [np.full(2 * n, k * 3600) + np.arange(2 * n) for k, n in enumerate(sizes)]
+    )
+    users = np.concatenate([np.repeat(np.arange(n), 2) for n in sizes])
+    embeddings = rng.normal(size=(times.size, 4)).astype(np.float32)
+    return WindowIndex(embeddings, times, users, 3600, min_users=2)
+
+
+def test_v2_trains_its_mass_head_and_round_trips(tmp_path: Path) -> None:
+    index = _growing_index()
+    result = train(V2, index, index.steps(), _config(epochs=5), actions=_actions(index))
+    model = result.model
+    assert isinstance(model, BeliefWMv2)
+    assert all(epoch.mass is not None for epoch in result.history)
+    assert float(model.mass_head.linear.weight.detach().abs().sum()) > 0.0
+    log_users = np.log(index.users_per_window.astype(np.float64))
+    assert float(model.mass_head.volume_center) == pytest.approx(log_users[index.steps()].mean())
+    save_model(model, tmp_path / "v2.pt")
+    loaded = load_model(tmp_path / "v2.pt")
+    assert isinstance(loaded, BeliefWMv2)
+    assert loaded.settings == V2
+    for name, value in model.state_dict().items():
+        assert torch.equal(value, loaded.state_dict()[name]), name
+
+
+def test_v1_history_has_no_mass() -> None:
+    index = _index()
+    assert train(MODEL, index, index.steps(), _config(epochs=1)).history[0].mass is None
+
+
+def test_actions_must_fit_the_model() -> None:
+    index = _index()
+    with pytest.raises(ValueError, match="reads no actions"):
+        train(MODEL, index, index.steps(), _config(), actions=_actions(index))
+    with pytest.raises(ValueError, match="action values"):
+        train(V2, index, index.steps(), _config())

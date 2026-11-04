@@ -56,7 +56,7 @@ from beliefwm.evaluation.transport import (
     user_shift,
 )
 from beliefwm.model.belief_wm_v1 import BeliefWMv1
-from beliefwm.model.config import BeliefWMv1Config
+from beliefwm.model.config import BeliefWMv1Config, BeliefWMv2Config
 from beliefwm.population.series import PopulationSeries
 from beliefwm.train.config import TrainConfig
 from beliefwm.train.saving import load_model, save_model
@@ -85,6 +85,14 @@ def data_fingerprint(index: WindowIndex) -> str:
     return digest.hexdigest()
 
 
+class ActionSchedule(Protocol):
+    """Gives the news actions a model trained on a set of steps sees."""
+
+    def __call__(self, steps: NDArray[np.int64]) -> NDArray[np.float32] | None:
+        """``(K, A)`` actions of every transition, or ``None`` for no news."""
+        ...
+
+
 class TrainedModels:
     """Trains one model per set of training steps, caching it in memory and on disk.
 
@@ -93,21 +101,29 @@ class TrainedModels:
         model_config: The model to train.
         train_config: How to train it (the device is not part of the cache key).
         cache_dir: Where trained models are kept; ``None`` keeps them in memory only.
+        actions: The news actions of a BeliefWMv2 trained on given steps (they
+            may depend on the steps through the news gate); ``None`` for none.
     """
 
     def __init__(
         self,
         index: WindowIndex,
-        model_config: BeliefWMv1Config,
+        model_config: BeliefWMv1Config | BeliefWMv2Config,
         train_config: TrainConfig,
         cache_dir: Path | None = None,
+        actions: ActionSchedule | None = None,
     ) -> None:
         self.index = index
         self.model_config = model_config
         self.train_config = train_config
         self.cache_dir = cache_dir
+        self.actions = actions
         self._fingerprint = data_fingerprint(index)
         self._memory: dict[bytes, BeliefWMv1] = {}
+
+    def actions_for(self, steps: NDArray[np.int64]) -> NDArray[np.float32] | None:
+        """The actions a model trained on ``steps`` sees."""
+        return None if self.actions is None else self.actions(steps)
 
     def key(self, steps: NDArray[np.int64]) -> str:
         """The cache key of a training run on ``steps``."""
@@ -117,6 +133,9 @@ class TrainedModels:
         digest = hashlib.sha256(json.dumps(recipe, sort_keys=True).encode())
         digest.update(np.ascontiguousarray(steps, dtype=np.int64).tobytes())
         digest.update(self._fingerprint.encode())
+        actions = self.actions_for(steps)
+        if actions is not None:
+            digest.update(np.ascontiguousarray(actions, dtype=np.float32).tobytes())
         return digest.hexdigest()[:32]
 
     def model_for(self, steps: NDArray[np.int64]) -> BeliefWMv1:
@@ -130,7 +149,13 @@ class TrainedModels:
             model = load_model(path, self.train_config.device)
         else:
             logger.info("Training a model on %d steps", steps.size)
-            model = train(self.model_config, self.index, steps, self.train_config).model
+            model = train(
+                self.model_config,
+                self.index,
+                steps,
+                self.train_config,
+                actions=self.actions_for(steps),
+            ).model
             if path is not None:
                 save_model(model, path)
         self._memory[memory_key] = model

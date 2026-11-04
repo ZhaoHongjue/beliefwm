@@ -27,3 +27,26 @@ def user_means(beliefs: Tensor, post_user: Tensor, num_users: int) -> Tensor:
     sums.index_add_(0, post_user, beliefs)
     counts = torch.bincount(post_user, minlength=num_users).clamp(min=1)
     return sums / counts.unsqueeze(1).to(beliefs.dtype)
+
+
+def window_states(users: Tensor, user_window: Tensor, num_windows: int) -> Tensor:
+    """Each window's crowd state: per-dimension mean and variance of its users' beliefs.
+
+    Args:
+        users: ``(U, d)`` one belief per user slot.
+        user_window: ``(U,)`` window slot of each user, in ``[0, num_windows)``.
+        num_windows: Number of windows.
+
+    Returns:
+        ``(num_windows, 2d)`` means, then variances (clamped at zero).
+    """
+    dims = int(users.shape[1])
+    counts = torch.bincount(user_window, minlength=num_windows).clamp(min=1)
+    scale = counts.to(users.dtype).unsqueeze(1)
+    sums = users.new_zeros((num_windows, dims))
+    sums.index_add_(0, user_window, users)
+    means = sums / scale
+    squares = users.new_zeros((num_windows, dims))
+    squares.index_add_(0, user_window, users**2)
+    variances = (squares / scale - means**2).clamp(min=0.0)
+    return torch.cat([means, variances], dim=1)

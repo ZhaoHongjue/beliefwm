@@ -3,8 +3,9 @@
 ```
 model/
 ├── belief_wm_v1.py  BeliefWMv1: encoder + predictor + losses, without news
-├── config.py        its configuration (the texasgun recipe by default)
-└── batch.py         WindowBatch and TransitionBatch: windows collated for one pass
+├── belief_wm_v2.py  BeliefWMv2: BeliefWMv1 + a mass head that can read news
+├── config.py        their configurations (the texasgun recipe by default)
+└── batch.py         WindowBatch, TransitionBatch, VolumeBatch: windows collated for one pass
 ```
 
 ## BeliefWMv1
@@ -78,6 +79,26 @@ future = model.rollout(crowd, horizon=8, generator=torch.Generator().manual_seed
 
 On eight pairs of real texasgun 3-hour windows (15,491 source posts, 12,531 source authors), at strides 1 and 8, compared with the old training loop's loss step: the three loss values are identical, and with the old unweighted crowd mean so are the gradients of all twelve parameter tensors. This needs a single CPU thread (`OMP_NUM_THREADS=1`): with several threads the old code's own encoder gradients differ between runs in the last bits. With the weighted crowd mean used here, the reversion matrix's gradient differs from the old code's by 28% at stride 8.
 
-## Not here
+## BeliefWMv2
 
-The news "mass channel" (a head predicting the next window's number of authors from the crowd and a news action) and the gate that switches news off; see the [repository README](../../../README.md#news-in-the-earlier-codebase).
+BeliefWMv1 keeps every crowd's mass at one, so it says nothing about how many people post next window — and that is where news acts (see [`news`](../news/README.md)). BeliefWMv2 adds a [`MassHead`](../module/README.md): a linear map from the source crowd's state (per-dimension mean and variance of its author beliefs), the source window's log users (centred on the training mean), the target window's calendar phase and, optionally, the transition's news action, to the change of log active users over one push. The head starts at zero ("as many as now").
+
+`loss` adds a fourth term:
+
+- **mass**: squared error of the predicted change of log active users over each pair's first push, weighted by `mass_weight` (1.0).
+
+It is trained jointly, so its gradient reaches the encoder: the belief space is asked to carry what predicts who shows up. The news reaches **only** the mass head; the push is BeliefWMv1's. A `TransitionBatch` for BeliefWMv2 carries a `VolumeBatch`: source log users, the observed change (computed in double precision, then cast), the target phase and the action.
+
+| Setting | Default |
+|---|---|
+| `base` | `BeliefWMv1Config()` |
+| `mass_weight` | 1.0 |
+| `action_dim` | 0 (no news); 3 with the news action |
+
+`mass_change(states, log_users, phase, action)` evaluates the head. A BeliefWMv2 is a BeliefWMv1, so everything that runs a BeliefWMv1 (crowds, pushes, the evaluation readouts) runs it too.
+
+## Checked against the old code
+
+**BeliefWMv1**: on eight pairs of real texasgun 3-hour windows (15,491 source posts, 12,531 source authors), at strides 1 and 8, compared with the old training loop's loss step: the three loss values are identical, and with the old unweighted crowd mean so are the gradients of all twelve parameter tensors. This needs a single CPU thread (`OMP_NUM_THREADS=1`): with several threads the old code's own encoder gradients differ between runs in the last bits. With the weighted crowd mean used here, the reversion matrix's gradient differs from the old code's by 28% at stride 8.
+
+**BeliefWMv2** (no news): two epochs on 40 real r/ukpolitics daily steps against the old trainer with the mass channel on (single thread, old unweighted crowd mean). The old code evaluated the mass head one window at a time; this one evaluates the batch in one matrix product, which is the same arithmetic in a different order. With the one-window-at-a-time evaluation patched in, all 18 parameter tensors and all four losses of both epochs are identical; as written, the mass head's first gradient differs by 1e-8, which Adam amplifies on the parameters with near-zero gradients (the bias before BatchNorm) to 3e-3 after two epochs. The crowd states must be computed before the prediction loss for this match: autograd then sums the encoder's gradient contributions in the old order.

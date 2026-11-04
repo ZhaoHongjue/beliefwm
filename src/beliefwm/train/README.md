@@ -62,6 +62,16 @@ model = load_model(Path("outputs/run/model.pt"))
 
 A saved model is one file holding its configuration and parameters, loaded with `torch.load(weights_only=True)`.
 
+### BeliefWMv2
+
+Pass a `BeliefWMv2Config` and `train` builds a [BeliefWMv2](../model/README.md). Each batch then also carries the pairs' active authors (from `WindowIndex.users_per_window`), the target windows' calendar phase and, with `actions=` (a `(K, 3)` array, one news action per transition), the action of each source's first push. The mass head's log-users input is centred on the mean over the training steps. The action width must match `action_dim`. `EpochLosses.mass` holds the mass loss; `save_model` and `load_model` handle both models.
+
+```python
+from beliefwm.model.config import BeliefWMv2Config
+
+result = train(BeliefWMv2Config(), index, steps, TrainConfig(stride_mix=(1,)), actions=None)
+```
+
 ## From the command line
 
 ```bash
@@ -88,4 +98,4 @@ uv run python scripts/train_belief_wm_v1.py --dataset texasgun --train-fraction 
 
 ## Not here
 
-Evaluation (what a trained model forecasts, against which baselines) and the per-fold checkpoint cache the old evaluation used.
+Evaluation (what a trained model forecasts, against which baselines) and the per-fold checkpoint cache: see [`evaluation`](../evaluation/README.md). The news gate, which decides before training whether a fold's model sees the news: see [`news`](../news/README.md).

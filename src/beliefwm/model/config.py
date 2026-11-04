@@ -47,3 +47,18 @@ class BeliefWMv1Config:
     target: TargetConfig = field(default_factory=TargetConfig)
     prediction_slices: int = 256
     weights: LossWeights = field(default_factory=LossWeights)
+
+
+@dataclass(frozen=True, slots=True)
+class BeliefWMv2Config:
+    """BeliefWMv2: BeliefWMv1 plus a mass head that predicts how many people come.
+
+    Attributes:
+        base: The BeliefWMv1 part.
+        mass_weight: Weight of the mass loss.
+        action_dim: Width of the news action the mass head reads; 0 reads no news.
+    """
+
+    base: BeliefWMv1Config = field(default_factory=BeliefWMv1Config)
+    mass_weight: float = 1.0
+    action_dim: int = 0

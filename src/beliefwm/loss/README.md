@@ -7,6 +7,7 @@ loss/
 ├── prediction.py        predicted crowd vs observed crowd
 ├── anticollapse.py      the beliefs' distribution vs a fixed sparse target
 ├── user_consistency.py  one person's posts together, different people apart
+├── volume.py            predicted vs observed change in the number of active users
 └── slicing.py           random projection directions shared by the sliced losses
 ```
 
@@ -15,6 +16,7 @@ loss/
 | prediction | Is the pushed crowd shaped like the crowd that actually came? | 1.0 |
 | anti-collapse (RDMReg) | Are the beliefs spread like the target, so the encoder cannot output a constant? | 1.0 |
 | user consistency | Do one author's posts sit together while different authors sit apart? | 0.3 |
+| mass (BeliefWMv2 only) | Did the mass head predict how many authors the next window has? | 1.0 |
 
 ## Prediction: sliced Wasserstein
 

@@ -13,10 +13,11 @@ evaluation/
 ├── reversion.py    the reversion base, and ReversionBaseline (the base alone)
 ├── transport.py    stance map and the drift-moved histogram forecast
 ├── crowds.py       a trained model applied to every window: crowds, states, pushes
-└── world_model.py  BeliefWMv1 as a forecaster, its control, per-fold training cache
+├── world_model.py  BeliefWMv1 as a forecaster, its control, per-fold training cache
+└── participation.py  who shows up: per-class counts, news arms, BeliefWMv2
 ```
 
-The command-line entry point is [`scripts/evaluate_belief_wm_v1.py`](../../../scripts/evaluate_belief_wm_v1.py).
+The command-line entry points are [`scripts/evaluate_belief_wm_v1.py`](../../../scripts/evaluate_belief_wm_v1.py) (compositions and histograms) and [`scripts/evaluate_belief_wm_v2.py`](../../../scripts/evaluate_belief_wm_v2.py) (who shows up, with and without news).
 
 ## The protocol
 
@@ -130,6 +131,35 @@ Seed 0 (`outputs/evaluation/ruwar`; 6-hour windows from 2022-01-01, 24-dimension
 
 The old ruwar run (`ruwar-d24v3`) reported a one-step class RMSE of 0.05205, −12.155 per window and a free-run class MSE of 4.765e-3; the new run gives the same three numbers. Here the world model adds nothing at all: in every fold the chains drop the correction and the histogram is not moved, so both world-model forecasters are exactly `reversion-base` — which is why the old run's three seeds were identical, and why more seeds are not worth the GPU time.
 
+## Who shows up: BeliefWMv2 and the news
+
+Every score above is told how many people the next window has and predicts only how they split — which hides the news, whose effect is on how many people post. `participation.py` scores an **unbalanced** forecast instead: the next window's log active users and its composition, combined into per-class counts `n_c = N · s_c`, scored by the squared error of `log(1 + n_c)` averaged over the classes, on the same five expanding folds.
+
+Every forecaster runs in three **arms**: `none` (no news), `reaction` (the real news actions, see [`news`](../news/README.md)) and `placebo` (the same actions shifted by half the series). In every fold of a news arm the news gate, fitted on that fold's training steps only, decides whether the news may act; when it closes, the actions are replaced by their training mean — for the world model before training, so the news cannot shape any weight.
+
+| Forecaster | Volume | Composition |
+|---|---|---|
+| `persistence` | this window's counts | |
+| `volume-head` | the closed-form gated volume head | the reversion base |
+| `belief-wm-v2` | log users + BeliefWMv2's mass head | the BeliefWMv1 readout on BeliefWMv2's crowds |
+
+`volume-head` is news without a world model; `belief-wm-v2` against it is what the world model adds to the volume; `reaction` against `none` is what the news adds; `placebo` shows whether it needs the right days.
+
+```bash
+uv run python scripts/evaluate_belief_wm_v2.py --dataset ukpolitics --feed coling \
+    --seeds 0 1 2 --device cuda:1 --out outputs/evaluation_v2/ukpolitics
+```
+
+Defaults: daily windows, the recipe of BeliefWMv1 (16-dimensional beliefs, 256 slices) at stride 1, mass weight 1. Options: `--feed`, `--arms`, `--placebo-shift`, `--window`, `--since`, `--min-users`, `--belief-dim`, `--prediction-slices`, `--mass-weight`, `--epochs`, `--stride-mix`, `--folds`. Writes `report.json` (pooled and per-fold errors, the gate's decision per fold) and logs a table per seed.
+
+### Checked against the old code
+
+- The news windows, actions, placebo, gate coefficients and silenced actions: see [`news`](../news/README.md) (72 arrays, bit for bit).
+- Training: see [`model`](../model/README.md) (bit for bit with the old per-window evaluation of the mass head).
+- **Forecasting**, on the 30 checkpoints the old code trained for r/ukpolitics (arms `none` and `reaction`, five folds, three seeds), loaded into BeliefWMv2: every crowd state agrees to 5e-6 and every volume forecast to 2e-7 (float32 rounding: the states are summed in a different order), and the gate's decision is the same in every fold.
+- `persistence` reproduces the old 0.07658 on r/ukpolitics.
+- Not comparable bit for bit: the composition. The old runs used a different readout (`residual_cloud`); here it is the BeliefWMv1 readout of this package. And the old `reaction` arm also let the news move the crowd inside the push, which had no measurable effect and is not carried over.
+
 ## Not here
 
-The belief-space diagnostics and pass/fail gates of the old report (dead dimensions, effective rank, split-half reliability, linear probes), the `embedding-ridge` control, the readout variants the final recipe did not use, the participation (volume) forecast and the news gate, and the figures.
+The belief-space diagnostics and pass/fail gates of the old report (dead dimensions, effective rank, split-half reliability, linear probes), the `embedding-ridge` control, the readout variants the final recipe did not use, and the figures.

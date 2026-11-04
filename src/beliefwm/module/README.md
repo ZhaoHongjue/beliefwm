@@ -5,10 +5,11 @@ The building blocks of the belief world model. Nothing here knows about losses o
 ```
 module/
 ├── encoder.py    post embedding → non-negative belief vector
-├── pooling.py    post beliefs → one belief per author
+├── pooling.py    post beliefs → one belief per author; a window's crowd state
 ├── measure.py    Measure: a crowd as weighted belief points
 ├── fields.py     velocity fields: where each point drifts
-└── predictor.py  DensityPredictor: drift + diffusion + turnover
+├── predictor.py  DensityPredictor: drift + diffusion + turnover
+└── mass.py       MassHead: how many people the next window brings
 ```
 
 ## The pieces
@@ -28,6 +29,8 @@ module/
 | turnover | a fraction of the mass is replaced by points from a learned reservoir | fraction (starts at 0.3), 128 reservoir points |
 
 Turnover is not optional on this data: about 94% of a window's authors were not in the previous window. Every parameter starts at "nothing changes", so an untrained predictor is persistence, and the output is a weighted `Measure` whose last points are the reservoir.
+
+**Mass head** (BeliefWMv2 only). The predictor keeps a crowd's total mass at one; `MassHead` predicts what that leaves out, the change of the log number of active authors over one push. It is one linear layer, starting at zero, reading the source crowd's state (`window_states`: per-dimension mean and variance of the author beliefs), the source window's log authors centred on the training mean (`set_center`), the target window's calendar phase, and optionally the news action.
 
 ## Usage
 
@@ -57,4 +60,4 @@ With the same seed the initial weights are identical, and with the same paramete
 
 ## Not here
 
-The mean-field predictor on pooled statistics, the 1-D opinion head, the MLP, potential and kernel fields, flow matching, multi-step integration, and news conditioning — all tried in the old code and not part of its final model.
+The mean-field predictor on pooled statistics, the 1-D opinion head, the MLP, potential and kernel fields, flow matching, multi-step integration, and news moving or reweighting the crowd inside the push — all tried in the old code and not part of its final model.

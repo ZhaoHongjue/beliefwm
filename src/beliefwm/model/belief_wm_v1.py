@@ -65,24 +65,31 @@ class LossTerms:
         prediction: Weighted prediction loss.
         anticollapse: Weighted anti-collapse loss.
         user_consistency: Weighted user-consistency loss.
+        mass: Weighted mass loss of a model with a mass head, else ``None``.
     """
 
     prediction: Tensor
     anticollapse: Tensor
     user_consistency: Tensor
+    mass: Tensor | None = None
 
     @property
     def total(self) -> Tensor:
         """The sum the optimiser minimises."""
-        return self.prediction + self.anticollapse + self.user_consistency
+        if self.mass is None:
+            return self.prediction + self.anticollapse + self.user_consistency
+        return self.prediction + self.mass + self.anticollapse + self.user_consistency
 
     def values(self) -> dict[str, float]:
         """Each term as a plain number, for logging."""
-        return {
+        values = {
             "prediction": float(self.prediction.detach()),
             "anticollapse": float(self.anticollapse.detach()),
             "user_consistency": float(self.user_consistency.detach()),
         }
+        if self.mass is not None:
+            values["mass"] = float(self.mass.detach())
+        return values
 
 
 class BeliefWMv1(nn.Module):
@@ -143,7 +150,9 @@ class BeliefWMv1(nn.Module):
         users = user_means(beliefs, source.post_user, source.num_users)
         target_users = user_means(target_beliefs, target.post_user, target.num_users)
         weights = self.config.weights
+        states = self._states(batch, users)
         prediction = self._prediction(source, target, users, target_users, batch.stride, randomness)
+        mass = None if states is None else self._mass(batch, states)
         anticollapse = rdmreg(
             torch.cat([beliefs, target_beliefs], dim=0),
             self.config.target,
@@ -166,7 +175,20 @@ class BeliefWMv1(nn.Module):
             prediction=weights.prediction * prediction,
             anticollapse=weights.anticollapse * anticollapse,
             user_consistency=weights.user_consistency * consistency,
+            mass=mass,
         )
+
+    def _states(self, batch: TransitionBatch, users: Tensor) -> Tensor | None:
+        """Source crowd states for a mass head; BeliefWMv1 has none."""
+        return None
+
+    def _mass(self, batch: TransitionBatch, states: Tensor) -> Tensor:
+        """The weighted mass loss of a model with a mass head.
+
+        Raises:
+            NotImplementedError: Always; BeliefWMv1 has no mass head.
+        """
+        raise NotImplementedError("BeliefWMv1 has no mass head")
 
     def _prediction(
         self,
