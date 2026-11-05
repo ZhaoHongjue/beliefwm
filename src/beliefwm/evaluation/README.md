@@ -152,6 +152,26 @@ uv run python scripts/evaluate_belief_wm_v2.py --dataset ukpolitics --feed colin
 
 Defaults: daily windows, the recipe of BeliefWMv1 (16-dimensional beliefs, 256 slices) at stride 1, mass weight 1. Options: `--feed`, `--arms`, `--placebo-shift`, `--window`, `--since`, `--min-users`, `--belief-dim`, `--prediction-slices`, `--mass-weight`, `--epochs`, `--stride-mix`, `--folds`. Writes `report.json` (pooled and per-fold errors, the gate's decision per fold) and logs a table per seed.
 
+### Results, trained by the new code
+
+Daily windows, defaults, three seeds (0, 1, 2), GPU. Held-out `log(1 + n_c)` MSE; `belief-wm-v2` is the mean of the three seeds, and "old" is the old code's mean on the same datasets. Gate: one sign per fold, `+` open, `0` closed.
+
+| Dataset (feed) | persistence | volume-head none | volume-head reaction | gate | v2 none | v2 reaction | v2 placebo | old none | old reaction | old placebo |
+|---|---|---|---|---|---|---|---|---|---|---|
+| ukpolitics (coling) | 0.0766 | 0.0655 | 0.0569 | `+++++` | 0.0641 | **0.0524** | 0.0641 | 0.0639 | 0.0514 | 0.0635 |
+| ukpolitics2019 (gdelt_share) | 0.0559 | 0.0435 | 0.0424 | `+++++` | 0.0423 | **0.0404** | 0.0422 | 0.0422 | 0.0404 | 0.0422 |
+| uk_liz_truss (coling) | 0.0677 | 0.0713 | **0.0628** | `0++++` | 0.0719 | 0.0651 | 0.0721 | 0.0719 | 0.0652 | 0.0721 |
+| russophobia (coling) | 0.1939 | **0.1641** | 0.1641 | `00000` | 0.1671 | 0.1674 | 0.1672 | 0.1670 | 0.1682 | 0.1683 |
+| unitedkingdom (coling) | 0.0720 | **0.0503** | 0.0505 | `++0+0` | 0.0607 | 0.0606 | 0.0606 | 0.0607 | 0.0611 | 0.0606 |
+
+The placebo's gate closed in every fold of every dataset. Seed spread of `belief-wm-v2` is at most 0.006 (uk_liz_truss), smaller elsewhere.
+
+- **The new code reproduces the old one**: every `none` score within 0.0003 of the old, every `reaction` score within 0.001, every placebo within 0.0006 except russophobia (0.0011, where the shift differs, see below). Bold: the best forecaster of each dataset.
+- **The news helps where its gate opens**: `reaction` beats `none` by 18% on r/ukpolitics, 4% on r/ukpolitics 2019 and 9.5% on uk_liz_truss, and the placebo does not.
+- **The world model adds little on top**: `belief-wm-v2 reaction` beats the closed-form `volume-head reaction` on r/ukpolitics (0.0524 against 0.0569) and r/ukpolitics 2019, but loses on uk_liz_truss, and loses clearly on russophobia and r/unitedkingdom, where the closed-form head with the reversion base is the best forecaster.
+- russophobia `reaction` differs from `none` although its gate never opened: the silenced action still widens the mass head, which changes the initial weights drawn from the seed.
+- The old runs used placebo shifts of 55 (uk_liz_truss) and 80 (russophobia) windows; here every placebo is shifted by half the series (83 and 158).
+
 ### Checked against the old code
 
 - The news windows, actions, placebo, gate coefficients and silenced actions: see [`news`](../news/README.md) (72 arrays, bit for bit).
