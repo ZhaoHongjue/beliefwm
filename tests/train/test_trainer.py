@@ -11,9 +11,18 @@ from numpy.typing import NDArray
 
 from beliefwm.loss.anticollapse import TargetConfig
 from beliefwm.model.belief_wm_v2 import BeliefWMv2
-from beliefwm.model.config import BeliefWMv1Config, BeliefWMv2Config
+from beliefwm.model.belief_wm_v3 import BeliefWMv3
+from beliefwm.model.belief_wm_v4 import BeliefWMv4
+from beliefwm.model.config import (
+    BeliefWMv1Config,
+    BeliefWMv2Config,
+    BeliefWMv3Config,
+    BeliefWMv4Config,
+)
 from beliefwm.module.encoder import EncoderConfig
 from beliefwm.module.predictor import PredictorConfig
+from beliefwm.module.prototypes import PrototypeConfig, PrototypePredictor
+from beliefwm.module.reweighting import ReweightingConfig
 from beliefwm.train.config import TrainConfig
 from beliefwm.train.saving import load_model, save_model
 from beliefwm.train.trainer import train
@@ -79,8 +88,8 @@ def test_load_rejects_other_files(tmp_path: Path) -> None:
 V2 = BeliefWMv2Config(base=MODEL, action_dim=3)
 
 
-def _actions(index: WindowIndex) -> NDArray[np.float32]:
-    return np.random.default_rng(1).normal(size=(index.num_windows, 3)).astype(np.float32)
+def _actions(index: WindowIndex, width: int = 3) -> NDArray[np.float32]:
+    return np.random.default_rng(1).normal(size=(index.num_windows, width)).astype(np.float32)
 
 
 def _growing_index() -> WindowIndex:
@@ -123,3 +132,96 @@ def test_actions_must_fit_the_model() -> None:
         train(MODEL, index, index.steps(), _config(), actions=_actions(index))
     with pytest.raises(ValueError, match="action values"):
         train(V2, index, index.steps(), _config())
+
+
+V3 = BeliefWMv3Config(
+    encoder=MODEL.encoder,
+    predictor=ReweightingConfig(hidden=4, news_dim=2),
+    target=MODEL.target,
+    prediction_slices=4,
+)
+
+
+def test_v3_trains_and_round_trips(tmp_path: Path) -> None:
+    index = _growing_index()
+    news = _actions(index, width=4)
+    result = train(V3, index, index.steps(), _config(epochs=5), actions=news)
+    again = train(V3, index, index.steps(), _config(epochs=5), actions=news)
+    assert result.history == again.history
+    assert all(e.user_consistency is None and e.mass is not None for e in result.history)
+    model = result.model
+    assert isinstance(model, BeliefWMv3)
+    last = model.predictor.activity[-1]
+    assert isinstance(last, torch.nn.Linear)
+    assert float(last.weight.detach().abs().sum()) > 0.0
+    log_users = np.log(index.users_per_window.astype(np.float64))
+    assert float(model.predictor.volume_center) == pytest.approx(log_users[index.steps()].mean())
+    save_model(model, tmp_path / "v3.pt")
+    loaded = load_model(tmp_path / "v3.pt")
+    assert isinstance(loaded, BeliefWMv3)
+    assert loaded.config == V3
+    for name, value in model.state_dict().items():
+        assert torch.equal(value, loaded.state_dict()[name]), name
+
+
+def test_v3_trains_at_stride_one_only() -> None:
+    index = _index()
+    with pytest.raises(ValueError, match="stride 1 only"):
+        train(
+            V3, index, index.steps(), _config(stride_mix=(2, 1)), actions=_actions(index, width=4)
+        )
+    with pytest.raises(ValueError, match="action values"):
+        train(V3, index, index.steps(), _config())
+
+
+V4 = BeliefWMv4Config(
+    encoder=MODEL.encoder,
+    predictor=PrototypeConfig(count=3, news_dim=2),
+    target=MODEL.target,
+    prediction_slices=4,
+)
+
+
+def test_v4_trains_and_round_trips(tmp_path: Path) -> None:
+    index = _growing_index()
+    news = _actions(index, width=4)
+    result = train(V4, index, index.steps(), _config(epochs=5), actions=news)
+    again = train(V4, index, index.steps(), _config(epochs=5), actions=news)
+    assert result.history == again.history
+    assert all(e.user_consistency is None and e.mass is not None for e in result.history)
+    model = result.model
+    assert isinstance(model, BeliefWMv4)
+    assert float(model.predictor.linear.weight.detach().abs().sum()) > 0.0
+    assert float(model.predictor.temperature) > 0.0
+    log_users = np.log(index.users_per_window.astype(np.float64))
+    assert float(model.predictor.count_center) == pytest.approx(
+        log_users[index.steps()].mean() - np.log(3)
+    )
+    save_model(model, tmp_path / "v4.pt")
+    loaded = load_model(tmp_path / "v4.pt")
+    assert isinstance(loaded, BeliefWMv4)
+    assert loaded.config == V4
+    for name, value in model.state_dict().items():
+        assert torch.equal(value, loaded.state_dict()[name]), name
+
+
+def test_v4_trains_at_stride_one_only() -> None:
+    index = _growing_index()
+    with pytest.raises(ValueError, match="stride 1 only"):
+        train(
+            V4, index, index.steps(), _config(stride_mix=(2, 1)), actions=_actions(index, width=4)
+        )
+
+
+def test_v4_sets_the_temperature_at_every_epoch(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[bool] = []
+    fit = PrototypePredictor.fit_temperature
+
+    def counted(self: PrototypePredictor, users: torch.Tensor) -> None:
+        calls.append(self.training)
+        fit(self, users)
+
+    monkeypatch.setattr(PrototypePredictor, "fit_temperature", counted)
+    index = _growing_index()
+    train(V4, index, index.steps(), _config(epochs=4), actions=_actions(index, width=4))
+    assert calls == [True, False, False, False]

@@ -14,10 +14,10 @@ evaluation/
 ├── transport.py    stance map and the drift-moved histogram forecast
 ├── crowds.py       a trained model applied to every window: crowds, states, pushes
 ├── world_model.py  BeliefWMv1 as a forecaster, its control, per-fold training cache
-└── participation.py  who shows up: per-class counts, news arms, BeliefWMv2
+└── participation.py  who shows up: per-class counts, news arms, BeliefWMv2, BeliefWMv3, BeliefWMv4
 ```
 
-The command-line entry points are [`scripts/evaluate_belief_wm_v1.py`](../../../scripts/evaluate_belief_wm_v1.py) (compositions and histograms) and [`scripts/evaluate_belief_wm_v2.py`](../../../scripts/evaluate_belief_wm_v2.py) (who shows up, with and without news).
+The command-line entry points are [`scripts/evaluate_belief_wm_v1.py`](../../../scripts/evaluate_belief_wm_v1.py) (compositions and histograms) and [`scripts/evaluate_belief_wm_v2.py`](../../../scripts/evaluate_belief_wm_v2.py), [`evaluate_belief_wm_v3.py`](../../../scripts/evaluate_belief_wm_v3.py) and [`evaluate_belief_wm_v4.py`](../../../scripts/evaluate_belief_wm_v4.py) (who shows up, with and without news).
 
 ## The protocol
 
@@ -179,6 +179,62 @@ The placebo's gate closed in every fold of every dataset. Seed spread of `belief
 - **Forecasting**, on the 30 checkpoints the old code trained for r/ukpolitics (arms `none` and `reaction`, five folds, three seeds), loaded into BeliefWMv2: every crowd state agrees to 5e-6 and every volume forecast to 2e-7 (float32 rounding: the states are summed in a different order), and the gate's decision is the same in every fold.
 - `persistence` reproduces the old 0.07658 on r/ukpolitics.
 - Not comparable bit for bit: the composition. The old runs used a different readout (`residual_cloud`); here it is the BeliefWMv1 readout of this package. And the old `reaction` arm also let the news move the crowd inside the push, which had no measurable effect and is not carried over.
+
+## BeliefWMv3 and BeliefWMv4
+
+The same unbalanced scoring, folds and arms as BeliefWMv2. Both models give every author of the source window a weight (see [`model`](../model/README.md)); `reweighted_model_counts` sums the weights into the volume and each author's weight into the class of their observed stance for the composition. The news is both days' (`paired_actions`) behind the same gate (`PairedNewsGate`), silenced before training when the gate closes.
+
+```bash
+uv run python scripts/evaluate_belief_wm_v3.py --dataset ukpolitics --feed coling \
+    --seeds 0 1 2 --device cuda:1 --out outputs/evaluation_v3/ukpolitics
+uv run python scripts/evaluate_belief_wm_v4.py --dataset ukpolitics --feed coling \
+    --seeds 0 1 2 --device cuda:1 --out outputs/evaluation_v4_cells2/ukpolitics
+uv run python scripts/evaluate_belief_wm_v4.py --dataset ruwar --window 6h --since 2022-01-01 \
+    --belief-dim 24 --prediction-slices 384 --arms none --seeds 0 --device cuda:1 \
+    --out outputs/evaluation_v4_cells2/ruwar
+```
+
+ruwar has no news feed and runs with `--arms none` only. The v4 script adds `--prototypes` and `--cells-per-user`.
+
+### Results
+
+Daily windows (ruwar: 6 hours from 2022-01-01, its own recipe, seed 0 only), defaults, means of seeds 0, 1 and 2; the seeds agree to within 0.003 (BeliefWMv4 on russophobia) and mostly to within 0.0007. Each cell is total `log(1 + n_c)` MSE / volume MSE / composition MSE. The arm shown is `reaction` where the gate opens (r/ukpolitics `+++++`, r/ukpolitics 2019 `+++++`, uk_liz_truss `0++++`, r/unitedkingdom `++0+0`) and `none` where it never does (russophobia) or there is no news (ruwar). Persistence's volume and composition MSE are 0.0621 / 0.00171, 0.0469 / 0.00104, 0.0485 / 0.00210, 0.1094 / 0.01172, 0.0576 / 0.00179 and 0.0591 / 0.00323 in table order.
+
+| Dataset | persistence | volume-head | v2 | v3 | v4 |
+|---|---|---|---|---|---|
+| ukpolitics | 0.0766 | 0.0569 / 0.0422 / 0.00168 | **0.0523** / 0.0367 / 0.00170 | 0.0531 / 0.0381 / 0.00171 | 0.0560 / 0.0412 / 0.00169 |
+| ukpolitics2019 | 0.0559 | 0.0424 / 0.0351 / 0.00086 | 0.0404 / 0.0330 / 0.00086 | **0.0388** / 0.0296 / 0.00104 | 0.0442 / 0.0352 / 0.00103 |
+| uk_liz_truss | 0.0677 | 0.0628 / 0.0407 / 0.00232 | 0.0651 / 0.0424 / 0.00232 | **0.0612** / 0.0421 / 0.00211 | 0.0639 / 0.0449 / 0.00210 |
+| russophobia | 0.1939 | **0.1641** / 0.1032 / 0.00842 | 0.1671 / 0.1030 / 0.00844 | 0.1895 / 0.1040 / 0.01171 | 0.1781 / 0.0983 / 0.01081 |
+| unitedkingdom | 0.0720 | **0.0505** / 0.0364 / 0.00169 | 0.0606 / 0.0460 / 0.00168 | 0.0611 / 0.0465 / 0.00178 | 0.0622 / 0.0477 / 0.00178 |
+| ruwar | 0.1019 | **0.0607** / 0.0250 / 0.00271 | — | 0.0663 / 0.0211 / 0.00325 | 0.0668 / 0.0236 / 0.00320 |
+
+`none` against `reaction`, total MSE:
+
+| Dataset | v3 none → reaction | v4 none → reaction |
+|---|---|---|
+| ukpolitics | 0.0625 → 0.0531 (−15%) | 0.0640 → 0.0560 (−12%) |
+| ukpolitics2019 | 0.0417 → 0.0388 (−7%) | 0.0447 → 0.0442 (−1%) |
+| uk_liz_truss | 0.0686 → 0.0612 (−11%) | 0.0676 → 0.0639 (−5.5%) |
+
+The placebo's gate closed in every fold, and its scores are those of `none`.
+
+- **Volume.** BeliefWMv3 has the best volume of all forecasters on r/ukpolitics 2019 and ruwar; BeliefWMv4 has it on russophobia (0.0983), where the earlier BeliefWMv3 with the crowd's state as input overfitted. On r/unitedkingdom every world model loses the volume to the closed-form head (0.046–0.048 against 0.036); why is not known.
+- **The news.** It helps BeliefWMv3 more than BeliefWMv4. In BeliefWMv4 the news enters a linear equation without multiplying the prototype's position, so it moves every kind's count by the same factor: it can change how many come but not who.
+- **The composition.** BeliefWMv3's is persistence's on every dataset; BeliefWMv4's is persistence's except on russophobia (0.0108 against 0.0117). Both beat the reversion base on uk_liz_truss and lose to it elsewhere. The reversion base is fitted on the stance shares themselves, which the world models never see in training.
+
+### What limits BeliefWMv4's composition
+
+Two checks on frozen models:
+
+- **k-means cells on BeliefWMv3's beliefs.** The trained encoder of every fold, frozen; k-means on the training authors (K = 8 to 128); every author to the nearest cell; one linear equation for every cell's change of log count, fitted by least squares. Composition MSE on russophobia falls with K, from 0.0113 (K = 8) to 0.0099 (K = 32) and 0.0090 (K = 128), against 0.0084 for the reversion base; on ruwar from 0.00314 to 0.00283 (persistence 0.00323, reversion base 0.00271); on the four other datasets it stays within a few percent of persistence. Pooling each cell's class mix over the training windows instead of today's is worse.
+- **Each cell's usual size.** On the trained BeliefWMv4 models (arm `none`, five folds, seed 0), the count equation refitted by least squares in three forms: v4's own (shared, reading the prototype's position), plus a bias of its own for every cell, and with a bias and a pull of its own for every cell. Composition MSE: 0.00982, 0.00981 and 0.0102 on russophobia (v4 as trained: 0.0108), 0.00167, 0.00166 and 0.00167 on r/ukpolitics (v4: 0.00169). Giving every cell its own usual size changes nothing.
+
+So with these cells no count equation does better than about 0.0098 on russophobia. The cells do not separate the stances well: weighting each cell by its authors, the largest class holds about 41% of a cell, where 35% would be chance.
+
+### Running on a busy machine
+
+The scripts read the embeddings into memory (`EmbeddingStore.load(..., mmap=False)`): training revisits every window each epoch, and on a machine whose page cache is churned by other jobs a memory map is read from disk again and again. When the machine is short of free pages, first touching fresh memory can also stall for seconds; glibc's `MALLOC_MMAP_THRESHOLD_=4294967296 MALLOC_TRIM_THRESHOLD_=68719476736 MALLOC_TOP_PAD_=1073741824` keeps freed memory in the heap for reuse and brought a BeliefWMv4 model from 15–28 minutes back to about one. `outputs/evaluation_v4_cells2/run_all.sh` runs every dataset this way, on GPU 1 only (`CUDA_VISIBLE_DEVICES=1`).
 
 ## Not here
 

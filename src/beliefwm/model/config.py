@@ -1,9 +1,10 @@
-"""Configuration of the BeliefWMv1 world model.
+"""Configuration of the world models.
 
-The defaults are the recipe that ran on texasgun: 16-dimensional beliefs, the
-density predictor with a linear field, 256 slices for the prediction loss, and
-user consistency at 0.3. On ruwar the recipe widened the beliefs to 24 and the
-slices to 384.
+BeliefWMv1's defaults are the recipe that ran on texasgun: 16-dimensional
+beliefs, the density predictor with a linear field, 256 slices for the
+prediction loss, and user consistency at 0.3. On ruwar the recipe widened the
+beliefs to 24 and the slices to 384. BeliefWMv3 and BeliefWMv4 keep the encoder,
+the anti-collapse target and the slices, and replace the rest.
 """
 
 from __future__ import annotations
@@ -13,6 +14,8 @@ from dataclasses import dataclass, field
 from beliefwm.loss.anticollapse import TargetConfig
 from beliefwm.module.encoder import EncoderConfig
 from beliefwm.module.predictor import PredictorConfig
+from beliefwm.module.prototypes import PrototypeConfig
+from beliefwm.module.reweighting import ReweightingConfig
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,3 +65,56 @@ class BeliefWMv2Config:
     base: BeliefWMv1Config = field(default_factory=BeliefWMv1Config)
     mass_weight: float = 1.0
     action_dim: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class BeliefWMv3Weights:
+    """How much each BeliefWMv3 loss counts in the total.
+
+    Attributes:
+        prediction: Shape of the reweighted crowd vs the observed crowd.
+        mass: Predicted vs observed change of log active users.
+        anticollapse: Beliefs' distribution vs the sparse target.
+    """
+
+    prediction: float = 1.0
+    mass: float = 1.0
+    anticollapse: float = 1.0
+
+
+@dataclass(frozen=True, slots=True)
+class BeliefWMv3Config:
+    """Everything that defines a BeliefWMv3 model and its losses.
+
+    Attributes:
+        encoder: Layer sizes of the belief encoder.
+        predictor: Size of the reweighting network and the news it reads.
+        target: The anti-collapse target distribution and its slices.
+        prediction_slices: Projection directions for the prediction loss.
+        weights: Weights of the three losses.
+    """
+
+    encoder: EncoderConfig = field(default_factory=EncoderConfig)
+    predictor: ReweightingConfig = field(default_factory=ReweightingConfig)
+    target: TargetConfig = field(default_factory=TargetConfig)
+    prediction_slices: int = 256
+    weights: BeliefWMv3Weights = field(default_factory=BeliefWMv3Weights)
+
+
+@dataclass(frozen=True, slots=True)
+class BeliefWMv4Config:
+    """Everything that defines a BeliefWMv4 model and its losses.
+
+    Attributes:
+        encoder: Layer sizes of the belief encoder.
+        predictor: Number of prototypes and the news the predictor reads.
+        target: The anti-collapse target distribution and its slices.
+        prediction_slices: Projection directions for the prediction loss.
+        weights: Weights of the three losses (the same three as BeliefWMv3's).
+    """
+
+    encoder: EncoderConfig = field(default_factory=EncoderConfig)
+    predictor: PrototypeConfig = field(default_factory=PrototypeConfig)
+    target: TargetConfig = field(default_factory=TargetConfig)
+    prediction_slices: int = 256
+    weights: BeliefWMv3Weights = field(default_factory=BeliefWMv3Weights)

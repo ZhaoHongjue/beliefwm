@@ -29,6 +29,8 @@ from beliefwm.evaluation.participation import (
     ARMS,
     CountScore,
     NewsGate,
+    count_score_dict,
+    count_table,
     news_arms,
     persistence_counts,
     score_counts,
@@ -87,41 +89,6 @@ def configs(args: argparse.Namespace) -> tuple[BeliefWMv1Config, TrainConfig]:
     return base, train_config
 
 
-def score_dict(score: CountScore) -> dict[str, Any]:
-    """One score as JSON."""
-    return {
-        "model": score.name,
-        "arm": score.arm,
-        "log_count_mse": round_significant(score.log_count_mse, 5),
-        "volume_mse": round_significant(score.volume_mse, 5),
-        "share_mse": round_significant(score.share_mse, 5),
-        "folds": [
-            {
-                "train_steps": fold.train_steps,
-                "log_count_mse": round_significant(fold.log_count_mse, 5),
-                "news_open": fold.news_open,
-            }
-            for fold in score.folds
-        ],
-    }
-
-
-def table(persistence: float, scores: list[CountScore]) -> str:
-    """The scores as aligned text."""
-    lines = [f"{'model':<16}{'arm':<10}{'log-count MSE':>15}{'volume MSE':>12}{'gate':>12}"]
-    lines.append(f"{'persistence':<16}{'':<10}{persistence:>15.5f}")
-    for score in scores:
-        gates = "".join(
-            "-" if fold.news_open is None else "+" if fold.news_open else "0"
-            for fold in score.folds
-        )
-        lines.append(
-            f"{score.name:<16}{score.arm:<10}{score.log_count_mse:>15.5f}"
-            f"{score.volume_mse:>12.5f}{gates:>12}"
-        )
-    return "\n".join(lines)
-
-
 def main(argv: list[str] | None = None) -> int:
     """Evaluate and write the report; returns the process exit code."""
     logging.basicConfig(
@@ -172,7 +139,7 @@ def main(argv: list[str] | None = None) -> int:
             model = world_model_counts(runs, source, seed)
             scores.append(score_counts("belief-wm-v2", arm.name, model, series, **scoring))
         seeds[str(seed)] = scores
-        logger.info("seed %d\n%s", seed, table(persistence, [*controls, *scores]))
+        logger.info("seed %d\n%s", seed, count_table(persistence, [*controls, *scores]))
 
     report: dict[str, Any] = {
         "dataset": spec.name,
@@ -185,8 +152,10 @@ def main(argv: list[str] | None = None) -> int:
         "model": asdict(BeliefWMv2Config(base=base, mass_weight=args.mass_weight)),
         "train": asdict(train_config),
         "persistence_log_count_mse": round_significant(persistence, 5),
-        "controls": [score_dict(score) for score in controls],
-        "seeds": {seed: [score_dict(score) for score in scores] for seed, scores in seeds.items()},
+        "controls": [count_score_dict(score) for score in controls],
+        "seeds": {
+            seed: [count_score_dict(score) for score in scores] for seed, scores in seeds.items()
+        },
     }
     args.out.mkdir(parents=True, exist_ok=True)
     (args.out / "report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")

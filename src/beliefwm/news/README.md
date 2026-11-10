@@ -19,6 +19,8 @@ Each article of a feed (or each GDELT day) has the LLM's expected opinion shift 
 
 The **action** of the transition `t → t+1` is three numbers about the *target* window: its mass, its mass minus the source window's (the **surge**), and its pressure. This is a what-if reading ("given tomorrow's news, how many people post tomorrow?"), not a forecast from today's news: earlier tests found that news explains the same window's activity, not the next one's. The **placebo** shifts the actions circularly by `shift` windows: same values, wrong days.
 
+BeliefWMv3 and BeliefWMv4 read the news of **both** windows instead (`paired_actions`): row `t` holds window `t`'s mass and pressure, then window `t+1`'s. Their predictors compare the two days, so the surge is not given. When the gate closes, `quiet_paired` gives both days of every row the training mean of the first day, so the model sees no difference the news could explain. In the evaluation `PairedNewsGate` (in `evaluation.participation`) takes the decision of the ordinary gate and hands out the paired news.
+
 ## The volume head and the gate
 
 The closed-form volume head is

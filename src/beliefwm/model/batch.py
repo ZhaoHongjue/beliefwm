@@ -76,12 +76,14 @@ class VolumeBatch:
             target (computed in double precision before the cast).
         phase: ``(B, 4)`` target windows' calendar phase.
         action: ``(B, A)`` the news acting on each source's first push, or ``None``.
+        source_phase: ``(B, 4)`` source windows' calendar phase, or ``None``.
     """
 
     log_users: Tensor
     change: Tensor
     phase: Tensor
     action: Tensor | None = None
+    source_phase: Tensor | None = None
 
 
 @dataclass(frozen=True, slots=True)

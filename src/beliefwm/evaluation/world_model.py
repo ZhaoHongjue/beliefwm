@@ -56,11 +56,10 @@ from beliefwm.evaluation.transport import (
     user_shift,
 )
 from beliefwm.model.belief_wm_v1 import BeliefWMv1
-from beliefwm.model.config import BeliefWMv1Config, BeliefWMv2Config
 from beliefwm.population.series import PopulationSeries
 from beliefwm.train.config import TrainConfig
 from beliefwm.train.saving import load_model, save_model
-from beliefwm.train.trainer import train
+from beliefwm.train.trainer import ModelConfig, WorldModel, train
 from beliefwm.train.windows import WindowIndex
 
 logger = logging.getLogger(__name__)
@@ -69,7 +68,7 @@ logger = logging.getLogger(__name__)
 class ModelSource(Protocol):
     """Gives the model trained on a set of steps."""
 
-    def model_for(self, steps: NDArray[np.int64]) -> BeliefWMv1:
+    def model_for(self, steps: NDArray[np.int64]) -> WorldModel:
         """The model trained from scratch on transitions out of ``steps``."""
         ...
 
@@ -101,14 +100,14 @@ class TrainedModels:
         model_config: The model to train.
         train_config: How to train it (the device is not part of the cache key).
         cache_dir: Where trained models are kept; ``None`` keeps them in memory only.
-        actions: The news actions of a BeliefWMv2 trained on given steps (they
+        actions: The news actions of a model trained on given steps (they
             may depend on the steps through the news gate); ``None`` for none.
     """
 
     def __init__(
         self,
         index: WindowIndex,
-        model_config: BeliefWMv1Config | BeliefWMv2Config,
+        model_config: ModelConfig,
         train_config: TrainConfig,
         cache_dir: Path | None = None,
         actions: ActionSchedule | None = None,
@@ -119,7 +118,7 @@ class TrainedModels:
         self.cache_dir = cache_dir
         self.actions = actions
         self._fingerprint = data_fingerprint(index)
-        self._memory: dict[bytes, BeliefWMv1] = {}
+        self._memory: dict[bytes, WorldModel] = {}
 
     def actions_for(self, steps: NDArray[np.int64]) -> NDArray[np.float32] | None:
         """The actions a model trained on ``steps`` sees."""
@@ -138,7 +137,8 @@ class TrainedModels:
             digest.update(np.ascontiguousarray(actions, dtype=np.float32).tobytes())
         return digest.hexdigest()[:32]
 
-    def model_for(self, steps: NDArray[np.int64]) -> BeliefWMv1:
+    def model_for(self, steps: NDArray[np.int64]) -> WorldModel:
+        """The model trained from scratch on transitions out of ``steps``."""
         memory_key = np.ascontiguousarray(steps, dtype=np.int64).tobytes()
         model = self._memory.get(memory_key)
         if model is not None:
@@ -190,10 +190,17 @@ class WorldModelRuns:
         self._encoded: dict[bytes, EncodedWindows] = {}
 
     def encoded(self, steps: NDArray[np.int64]) -> EncodedWindows:
-        """The model trained on ``steps``, applied to every window."""
+        """The model trained on ``steps``, applied to every window.
+
+        Raises:
+            TypeError: If the source trains a model without BeliefWMv1's push.
+        """
         key = np.ascontiguousarray(steps, dtype=np.int64).tobytes()
         if key not in self._encoded:
-            self._encoded[key] = EncodedWindows.encode(self.source.model_for(steps), self.index)
+            model = self.source.model_for(steps)
+            if not isinstance(model, BeliefWMv1):
+                raise TypeError("the BeliefWMv1 readouts need a BeliefWMv1 or BeliefWMv2")
+            self._encoded[key] = EncodedWindows.encode(model, self.index)
         return self._encoded[key]
 
     def check(self, series: PopulationSeries) -> None:

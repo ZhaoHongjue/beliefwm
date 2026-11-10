@@ -10,9 +10,9 @@ This repository is a clean rebuild of an earlier research codebase, carried over
 |---|---|---|
 | [`data`](src/beliefwm/data/README.md) | The datasets: where they live, how they were built, how to read them | done |
 | [`labeling`](src/beliefwm/labeling/README.md) | LLM stance scores for posts, hand-labelled gold sets, the LLM news-reaction prior | done |
-| [`module`](src/beliefwm/module/README.md) | The networks: belief encoder, crowd, velocity field, density predictor | done |
+| [`module`](src/beliefwm/module/README.md) | The networks: belief encoder, crowd, velocity field, density predictor, mass head, reweighting and prototype predictors | done |
 | [`loss`](src/beliefwm/loss/README.md) | The training losses: prediction, anti-collapse, user consistency | done |
-| [`model`](src/beliefwm/model/README.md) | `BeliefWMv1`: encoder + predictor + losses; `BeliefWMv2`: plus a mass head that can read news | done |
+| [`model`](src/beliefwm/model/README.md) | `BeliefWMv1`: encoder + predictor + losses; `BeliefWMv2`: plus a mass head that can read news; `BeliefWMv3`: a reweighting predictor that reads news; `BeliefWMv4`: counts on learned prototypes | v3 and v4 evaluated |
 | [`train`](src/beliefwm/train/README.md) | Windows, the training loop, saving models | done |
 | [`population`](src/beliefwm/population/README.md) | The forecasting target: each window's stance composition and histogram, from the LLM scores | done |
 | [`baselines`](src/beliefwm/baselines/README.md) | Classical forecasters: constant, persistence, ARIMA, noisy voter | done |
@@ -112,7 +112,16 @@ uv run python scripts/evaluate_belief_wm_v2.py --dataset ukpolitics --feed colin
     --seeds 0 1 2 --device cuda:1 --out outputs/evaluation_v2/ukpolitics
 ```
 
-ruwar uses 6-hour windows from 2022-01-01 and its own recipe (`--window 6h --since 2022-01-01 --belief-dim 24 --prediction-slices 384 --stride-mix 1`). See [`evaluation`](src/beliefwm/evaluation/README.md) for the protocol, the forecasters and the results.
+Score `BeliefWMv3` and `BeliefWMv4` the same way:
+
+```bash
+uv run python scripts/evaluate_belief_wm_v3.py --dataset ukpolitics --feed coling \
+    --seeds 0 1 2 --device cuda:1 --out outputs/evaluation_v3/ukpolitics
+uv run python scripts/evaluate_belief_wm_v4.py --dataset ukpolitics --feed coling \
+    --seeds 0 1 2 --device cuda:1 --out outputs/evaluation_v4_cells2/ukpolitics
+```
+
+ruwar uses 6-hour windows from 2022-01-01 and its own recipe (`--window 6h --since 2022-01-01 --belief-dim 24 --prediction-slices 384`, plus `--stride-mix 1` for v1 and v2, and `--arms none` for v3 and v4, since it has no news feed). See [`evaluation`](src/beliefwm/evaluation/README.md) for the protocol, the forecasters and the results.
 
 ## Development
 
@@ -134,7 +143,7 @@ Two things worth knowing when comparing numbers bit for bit:
 
 ## News
 
-News enters only through `BeliefWMv2`'s mass head, which predicts how many people post next window. An LLM rates each article for the expected **direction** of opinion change and the **attention** it would get; per window these become a three-number *action* (news volume, its surge, attention-weighted direction) for the **target** window — a what-if reading ("given this news tomorrow, how many people post tomorrow?"), not a forecast. A gate switches the news off in any fold where it does not validate on the training data. The earlier codebase also let the action move, reweight and renew the crowd inside the predictor, with no measurable effect; that is not carried over. See [`news`](src/beliefwm/news/README.md) and the [`evaluation`](src/beliefwm/evaluation/README.md#who-shows-up-beliefwmv2-and-the-news) results.
+In `BeliefWMv2` news enters only through the mass head, which predicts how many people post next window; in `BeliefWMv3` it enters the predictor itself, which decides how many of each kind of author come back; in `BeliefWMv4` it enters the count equation of every prototype, adding the same amount to each, so it changes how many come but not who. An LLM rates each article for the expected **direction** of opinion change and the **attention** it would get; per window these become a three-number *action* (news volume, its surge, attention-weighted direction) for the **target** window (BeliefWMv3 and BeliefWMv4 read the volume and direction of both windows instead) — a what-if reading ("given this news tomorrow, how many people post tomorrow?"), not a forecast. A gate switches the news off in any fold where it does not validate on the training data. The earlier codebase also let the action move, reweight and renew the crowd inside the predictor, with no measurable effect; that is not carried over. See [`news`](src/beliefwm/news/README.md) and the [`evaluation`](src/beliefwm/evaluation/README.md#who-shows-up-beliefwmv2-and-the-news) results.
 
 ## Layout
 
@@ -142,9 +151,9 @@ News enters only through `BeliefWMv2`'s mass head, which predicts how many peopl
 src/beliefwm/
   data/        datasets: catalog, building from raw downloads, loading
   labeling/    LLM stance scoring, gold sets, model agreement, news reactions
-  module/      networks: encoder, crowd, fields, predictor
+  module/      networks: encoder, crowd, fields, predictors, mass head, prototypes
   loss/        losses: prediction, anti-collapse, user consistency
-  model/       BeliefWMv1, BeliefWMv2 and their batch types
+  model/       BeliefWMv1 to BeliefWMv4 and their batch types
   train/       windows, training loop, saving
   population/  the forecasting target: stance composition and histogram per window
   baselines/   classical forecasters of the population series

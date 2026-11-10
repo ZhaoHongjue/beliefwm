@@ -72,6 +72,14 @@ from beliefwm.model.config import BeliefWMv2Config
 result = train(BeliefWMv2Config(), index, steps, TrainConfig(stride_mix=(1,)), actions=None)
 ```
 
+### BeliefWMv3
+
+Pass a `BeliefWMv3Config` and `train` builds a [BeliefWMv3](../model/README.md). Batches carry the same active authors and optional actions as for BeliefWMv2, plus the calendar phase of both windows (`VolumeBatch.source_phase`); the actions are `(K, 4)`, both days' news ([`paired_actions`](../news/README.md)). The predictor's log-users input is centred on the training mean. BeliefWMv3 trains on consecutive windows only, so the stride mix must be `(1,)`. `EpochLosses.user_consistency` is `None` (it has no such term) and `EpochLosses.mass` holds the mass loss.
+
+### BeliefWMv4
+
+Pass a `BeliefWMv4Config` and `train` builds a [BeliefWMv4](../model/README.md), with the same batches and stride rule as BeliefWMv3. Before the first epoch the prototypes are put on authors of up to one batch of random training windows, drawn from their own generator (seed + 3). At the start of every later epoch the temperature is set again on the authors of another such batch, encoded in eval mode, the way the evaluation reads the model, so the spread of the assignment keeps to `cells_per_user` while the encoder and the prototypes move. `save_model` and `load_model` handle all four models.
+
 ## From the command line
 
 ```bash

@@ -64,29 +64,35 @@ class LossTerms:
     Attributes:
         prediction: Weighted prediction loss.
         anticollapse: Weighted anti-collapse loss.
-        user_consistency: Weighted user-consistency loss.
-        mass: Weighted mass loss of a model with a mass head, else ``None``.
+        user_consistency: Weighted user-consistency loss of a model that has
+            it, else ``None``.
+        mass: Weighted mass loss of a model that predicts it, else ``None``.
     """
 
     prediction: Tensor
     anticollapse: Tensor
-    user_consistency: Tensor
+    user_consistency: Tensor | None = None
     mass: Tensor | None = None
 
     @property
     def total(self) -> Tensor:
         """The sum the optimiser minimises."""
-        if self.mass is None:
-            return self.prediction + self.anticollapse + self.user_consistency
-        return self.prediction + self.mass + self.anticollapse + self.user_consistency
+        total = self.prediction
+        if self.mass is not None:
+            total = total + self.mass
+        total = total + self.anticollapse
+        if self.user_consistency is not None:
+            total = total + self.user_consistency
+        return total
 
     def values(self) -> dict[str, float]:
-        """Each term as a plain number, for logging."""
+        """Each present term as a plain number, for logging."""
         values = {
             "prediction": float(self.prediction.detach()),
             "anticollapse": float(self.anticollapse.detach()),
-            "user_consistency": float(self.user_consistency.detach()),
         }
+        if self.user_consistency is not None:
+            values["user_consistency"] = float(self.user_consistency.detach())
         if self.mass is not None:
             values["mass"] = float(self.mass.detach())
         return values

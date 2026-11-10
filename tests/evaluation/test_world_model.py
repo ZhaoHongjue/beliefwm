@@ -17,6 +17,7 @@ from beliefwm.evaluation.world_model import (
     WorldModelRuns,
 )
 from beliefwm.model.belief_wm_v1 import BeliefWMv1
+from beliefwm.train.trainer import WorldModel
 from tests.evaluation.conftest import MODEL, TRAIN, ToyData
 
 
@@ -27,7 +28,7 @@ class _Counting:
         self.models = TrainedModels(toy.index, MODEL, TRAIN)
         self.calls = 0
 
-    def model_for(self, steps: NDArray[np.int64]) -> BeliefWMv1:
+    def model_for(self, steps: NDArray[np.int64]) -> WorldModel:
         self.calls += 1
         return self.models.model_for(steps)
 
