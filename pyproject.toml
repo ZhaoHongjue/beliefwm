@@ -11,7 +11,8 @@ dependencies = [
     "matplotlib>=3.11.2",
     "numpy>=2.3",
     "scipy>=1.18.1",
-    "torch>=2.13.0",
+    # torch 2.12+ fails to start CUDA on this machine's driver (525); see [tool.uv.sources].
+    "torch>=2.11.0,<2.12",
     "transformers>=5.16.1",
 ]
 
@@ -20,7 +21,13 @@ beliefwm = "beliefwm:main"
 
 [project.optional-dependencies]
 vllm = [
-    "vllm>=0.32.0",
+    # vLLM 0.26 is the last release built on torch 2.11.
+    "vllm>=0.26.0,<0.27",
+    # Listed so [tool.uv.sources] can take them from the CUDA 12.9 index too:
+    # uv applies sources to direct dependencies only.
+    "torchaudio==2.11.0",
+    "torchcodec==0.16.0",
+    "torchvision==0.26.0",
 ]
 
 [build-system]
@@ -62,3 +69,20 @@ environments = ["sys_platform == 'linux' and platform_machine == 'x86_64'"]
 [[tool.mypy.overrides]]
 module = ["vllm", "vllm.*"]
 ignore_missing_imports = true
+
+# This machine (4x RTX 2080 Ti, sm_75; NVIDIA driver 525 = CUDA 12.0) cannot run the
+# default CUDA 13 wheels, which need driver >= 580. Torch and vLLM come from their
+# CUDA 12.9 builds instead, which run on driver 525 through CUDA minor-version
+# compatibility. Tested: torch 2.11 runs on cu126/cu128/cu129; torch 2.12.1 (cu126)
+# and 2.13.0 (cu126, cu129) fail at CUDA init.
+[[tool.uv.index]]
+name = "pytorch-cu129"
+url = "https://download.pytorch.org/whl/cu129"
+explicit = true
+
+[tool.uv.sources]
+torch = { index = "pytorch-cu129" }
+torchvision = { index = "pytorch-cu129" }
+torchaudio = { index = "pytorch-cu129" }
+torchcodec = { index = "pytorch-cu129" }
+vllm = { url = "https://github.com/vllm-project/vllm/releases/download/v0.26.0/vllm-0.26.0%2Bcu129-cp38-abi3-manylinux_2_28_x86_64.whl" }
