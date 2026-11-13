@@ -35,9 +35,16 @@ def read_tweet(record: Mapping[str, object]) -> RawPost | None:
     return RawPost(moment=moment, userid=userid, text=text if isinstance(text, str) else "")
 
 
-def iter_tweets(paths: Iterable[Path]) -> Iterator[RawPost]:
-    """Yield the raw posts of exported tweet JSONL files in file and line order."""
+def iter_tweets(paths: Iterable[Path], *, language: str | None = None) -> Iterator[RawPost]:
+    """Yield the raw posts of exported tweet JSONL files in file and line order.
+
+    Args:
+        paths: The exported files.
+        language: Keep only tweets whose ``lang`` field (Twitter's own tag) is this.
+    """
     for record in read_raw_files(paths):
+        if language is not None and record.get("lang") != language:
+            continue
         post = read_tweet(record)
         if post is not None:
             yield post

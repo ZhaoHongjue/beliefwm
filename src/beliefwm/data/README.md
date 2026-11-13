@@ -4,12 +4,12 @@ Which datasets exist, where their files are, how each was built from raw downloa
 
 ```
 data/
-├── catalog.py       the seven datasets, their paths and build recipes   ← start here
+├── catalog.py       the eight datasets, their paths and build recipes   ← start here
 ├── jsonl.py         reading and writing JSON Lines
 ├── build/           raw downloads → processed posts and news inputs
 │   ├── cleaning.py    every cleaning rule
 │   ├── incas.py       INCAS records        → texasgun, ruwar
-│   ├── twitter.py     COLING'25 tweets     → uk_liz_truss, russophobia
+│   ├── twitter.py     COLING'25 tweets     → uk_liz_truss, russophobia, israel_hamas
 │   ├── reddit.py      Arctic Shift Reddit  → ukpolitics, ukpolitics2019, unitedkingdom
 │   ├── news.py        COLING'25 news chunks, GDELT daily volume
 │   └── rebuild.py     replay a dataset's recipe end to end

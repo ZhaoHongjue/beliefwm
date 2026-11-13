@@ -53,6 +53,7 @@ class PostsRecipe:
         until: First moment no longer kept (``None``: no upper bound).
         min_user_posts: Keep only authors with at least this many posts.
         sample_every: Keep one comment in this many (Reddit only).
+        language: Keep only tweets Twitter tagged with this language (COLING'25 only).
     """
 
     source: Source
@@ -61,6 +62,7 @@ class PostsRecipe:
     until: datetime | None = None
     min_user_posts: int | None = None
     sample_every: int | None = None
+    language: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -311,6 +313,29 @@ DATASETS: Final[tuple[DatasetSpec, ...]] = (
             sample_every=3,
         ),
         news_feeds=_UK_2022_FEEDS,
+    ),
+    DatasetSpec(
+        name="israel_hamas",
+        description=(
+            "Twitter (COLING'25), 2023-10-06 to 2024-01-10: the Israel-Hamas war, English "
+            "tweets of authors with at least three"
+        ),
+        platform="twitter",
+        topic="israel_hamas",
+        role="news_effect",
+        stem="israel_hamas_en_min3",
+        posts=PostsRecipe(
+            "coling_twitter",
+            ("raw/israel_hamas.20231006-20240110.jsonl",),
+            since=utc_date("2023-10-06"),
+            until=utc_date("2024-01-11"),
+            min_user_posts=3,
+            language="en",
+        ),
+        news_chunks=ColingNewsRecipe(
+            ("israel_hamas",), utc_date("2023-10-06"), utc_date("2024-01-11")
+        ),
+        news_feeds=(NewsFeed("coling", "israel_hamas/news/israel_hamas_reactions.jsonl"),),
     ),
 )
 

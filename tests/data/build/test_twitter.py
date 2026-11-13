@@ -45,3 +45,15 @@ def test_iter_tweets(tmp_path: Path) -> None:
     ]
     path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
     assert [post.userid for post in iter_tweets([path])] == ["1", "2"]
+
+
+def test_iter_tweets_keeps_one_language(tmp_path: Path) -> None:
+    path = tmp_path / "tweets.jsonl"
+    records = [
+        {"author_id": "1", "created_at": "2023-10-07T00:00:00.000Z", "text": "a", "lang": "en"},
+        {"author_id": "2", "created_at": "2023-10-07T00:00:00.000Z", "text": "b", "lang": "fr"},
+        {"author_id": "3", "created_at": "2023-10-07T00:00:00.000Z", "text": "c"},
+    ]
+    path.write_text("\n".join(json.dumps(record) for record in records) + "\n")
+    assert [post.userid for post in iter_tweets([path], language="en")] == ["1"]
+    assert len(list(iter_tweets([path]))) == 3

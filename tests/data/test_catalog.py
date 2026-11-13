@@ -11,7 +11,7 @@ from beliefwm.data.catalog import DATASETS, get_dataset
 
 def test_names_are_unique() -> None:
     names = [spec.name for spec in DATASETS]
-    assert len(names) == len(set(names)) == 7
+    assert len(names) == len(set(names)) == 8
 
 
 def test_paths_follow_the_layout() -> None:

@@ -49,7 +49,9 @@ def rebuild_posts(spec: DatasetSpec, destination: Path, root: Path = DATASETS_RO
         )
         return write_posts(destination, posts, min_user_posts=recipe.min_user_posts)
     raw: Iterator[RawPost] = (
-        iter_incas_posts(inputs) if recipe.source == "incas" else iter_tweets(inputs)
+        iter_incas_posts(inputs)
+        if recipe.source == "incas"
+        else iter_tweets(inputs, language=recipe.language)
     )
     cleaned = clean_posts(raw, StandardCleaning(), since=recipe.since, until=recipe.until)
     return write_posts(destination, cleaned, min_user_posts=recipe.min_user_posts)
