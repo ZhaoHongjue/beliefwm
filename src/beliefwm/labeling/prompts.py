@@ -245,6 +245,9 @@ def detailed_message(topic: Topic, config: PromptConfig, text: str) -> str:
     ]
     if config.include_rules:
         blocks.append(f"HOW TO DECIDE\n{_rules(low, high)}")
+        if topic.guidance:
+            cases = "\n".join(f"- {line}" for line in topic.guidance)
+            blocks.append(f"SPECIAL CASES OF THIS ISSUE\n{cases}")
     else:
         # The answer format is the last decision rule, so without the rules the
         # model still has to be told to answer with a digit.

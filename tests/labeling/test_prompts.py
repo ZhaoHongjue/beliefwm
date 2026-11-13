@@ -101,3 +101,14 @@ def test_render_rejects_token_output() -> None:
 
     with pytest.raises(TypeError, match="not text"):
         render_chat(TokenTemplate(), [], enable_thinking=False)
+
+
+def test_topic_guidance_follows_the_general_rules() -> None:
+    topic = get_topic("left_right_uk")
+    message = detailed_message(topic, DEFAULT_PROMPT, "p")
+    assert message.index("HOW TO DECIDE") < message.index("SPECIAL CASES OF THIS ISSUE")
+    assert message.index("SPECIAL CASES OF THIS ISSUE") < message.index("NOW RATE THIS POST")
+    assert all(f"- {line}" in message for line in topic.guidance)
+    without_rules = detailed_message(topic, VARIANTS["rubric"].prompt, "p")
+    assert "SPECIAL CASES" not in without_rules
+    assert "SPECIAL CASES" not in detailed_message(TOPIC, DEFAULT_PROMPT, "p")

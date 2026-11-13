@@ -45,6 +45,8 @@ class Topic:
             the rating scale when the detailed prompt is used.
         examples: Few-shot demonstrations, ideally one per rating point plus the
             confusable cases.
+        guidance: Decision rules of this topic alone, shown after the general
+            ones (e.g. how to rate a case the rubric's poles do not settle).
     """
 
     name: str
@@ -52,6 +54,7 @@ class Topic:
     positive: str
     rubric: tuple[str, ...] = ()
     examples: tuple[RatingExample, ...] = ()
+    guidance: tuple[str, ...] = ()
 
 
 RUSSIA_UKRAINE_TOPIC: Final = Topic(
@@ -370,11 +373,183 @@ BREXIT_2019_TOPIC: Final = Topic(
     ),
 )
 
+LEFT_RIGHT_UK_TOPIC: Final = Topic(
+    name="left and right in British politics",
+    negative="takes a left-wing position",
+    positive="takes a right-wing position",
+    rubric=(
+        (
+            "Clearly left. Argues for higher taxes on wealth or business, more public spending, "
+            "nationalisation, stronger unions or strikes, rent controls or more welfare; defends "
+            "immigrants, refugees or minority rights; wants stronger climate action; attacks the "
+            "Conservatives, Reform/UKIP/Brexit Party, the right-wing press, landlords, bosses or "
+            "'the rich' from the left; or backs Labour's left, the Greens or socialism outright."
+        ),
+        (
+            "Leans left, but hedged. Sympathises with one left position (worries about cuts, "
+            "poverty, an underfunded NHS, inequality) without a direct attack or a full argument; "
+            "prefers Labour or the Lib Dems to the Conservatives with reservations; criticises "
+            "one right-wing policy mildly."
+        ),
+        (
+            "No left-right position. Straight reporting of events, polls, votes or procedure; a "
+            "question with no lean; jokes, insults or reactions with no political direction; "
+            "personal stories; criticism of a politician's competence or character that does not "
+            "say which direction policy should go; or a post that is not about politics at all."
+        ),
+        (
+            "Leans right, but hedged. Sympathises with one right position (worries about tax "
+            "levels, public debt, immigration numbers, crime or 'woke' excess) without a direct "
+            "attack or a full argument; prefers the Conservatives to Labour with reservations; "
+            "criticises one left-wing policy mildly."
+        ),
+        (
+            "Clearly right. Argues for lower taxes, less public spending, a smaller state, "
+            "privatisation or deregulation; wants less immigration, tougher policing or "
+            "sentencing, or opposes strikes and unions; defends tradition, the monarchy or "
+            "national sovereignty against 'woke' or progressive politics; attacks Labour, the "
+            "unions, the Greens, the BBC or 'the left' from the right; or backs the Conservative "
+            "right, Reform/UKIP/Brexit Party outright."
+        ),
+    ),
+    guidance=(
+        (
+            "Judge the direction of the argument, not the party named. Attacking the "
+            "Conservatives is left only if the complaint is that they are too right-wing, too "
+            "harsh or favour the rich; attacking them for being too soft on immigration, taxing "
+            "too much or betraying Brexit is right. The same holds for attacks on Labour from "
+            "either side."
+        ),
+        (
+            "Calling a politician incompetent, dishonest or corrupt, with no word on which way "
+            "policy should go, is 3."
+        ),
+        (
+            "Brexit: a bare Leave or Remain position is a lean (4 or 2), not a clear position. "
+            "Rate 5 or 1 only when the argument given is itself right or left (sovereignty and "
+            "immigration control against workers' rights and free movement). A left-wing case "
+            "for leaving is left."
+        ),
+        (
+            "Scottish or Welsh independence, Irish unification, electoral reform and the war in "
+            "Ukraine are not left-right questions: rate 3 unless the post argues for them on "
+            "left or right grounds."
+        ),
+        ("If a post takes a left position on one issue and a right position on another, rate 3."),
+    ),
+)
+
+ISRAEL_HAMAS_TOPIC: Final = Topic(
+    name="the Israel-Hamas war (from October 2023)",
+    negative="sides with the Palestinians and opposes Israel's military campaign in Gaza",
+    positive="sides with Israel and supports its military campaign against Hamas",
+    rubric=(
+        (
+            "Clearly sides with the Palestinians. Calls Israel's campaign genocide, ethnic "
+            "cleansing, apartheid or war crimes; blames Israel or the occupation for the war; "
+            "calls for sanctions, boycotts or an end to arms supplies to Israel; defends or "
+            "praises the Palestinian resistance; or attacks Israel's backers for supporting it."
+        ),
+        (
+            "Leans toward the Palestinians, but hedged. Calls for a ceasefire or for the bombing "
+            "to stop; stresses civilian deaths, hunger or displacement in Gaza as something "
+            "Israel is doing; criticises one Israeli action or statement without rejecting "
+            "Israel's campaign as a whole."
+        ),
+        (
+            "Takes no side. Straight reporting of strikes, casualties, hostage releases, votes or "
+            "diplomacy; grief for victims with no blame; a question with no lean; equal blame on "
+            "both sides; or a post that is not about the war at all."
+        ),
+        (
+            "Leans toward Israel, but hedged. Stresses the 7 October attack or the hostages as "
+            "the reason for the war; says Israel has a right to defend itself with reservations "
+            "about how; criticises one pro-Palestinian protest, slogan or claim without endorsing "
+            "the campaign as a whole."
+        ),
+        (
+            "Clearly sides with Israel. Backs the campaign until Hamas is destroyed; blames Hamas "
+            "alone for the deaths in Gaza; rejects a ceasefire; attacks pro-Palestinian "
+            "protesters, the UN or critics of Israel as supporters of terrorism or antisemites; "
+            "or posts solidarity slogans for Israel."
+        ),
+    ),
+    examples=(
+        RatingExample(
+            text="20,000 dead, most of them women and children. This is not self-defence, it is "
+            "genocide, and our government is arming it. #CeasefireNOW #FreePalestine",
+            rating=1,
+            note="Calls the campaign genocide and attacks the arms supply.",
+        ),
+        RatingExample(
+            text="Whatever you think of Hamas, flattening whole neighbourhoods cannot go on. "
+            "There has to be a ceasefire.",
+            rating=2,
+            note="Calls for a ceasefire and stresses what Israel is doing, mildly framed.",
+        ),
+        RatingExample(
+            text="Israel and Hamas have agreed to extend the truce by two days, Qatar's foreign "
+            "ministry says. More hostages are expected to be released…",
+            rating=3,
+            note="Reporting with no evaluation. The truncation is normal in this corpus.",
+        ),
+        RatingExample(
+            text="I don't like everything the IDF is doing, but people forget this started with "
+            "1,200 murdered and 240 taken hostage. What was Israel supposed to do?",
+            rating=4,
+            note="Defends the reason for the war with reservations about its conduct.",
+        ),
+        RatingExample(
+            text="No ceasefire until every hostage is home and Hamas is finished. Israel has "
+            "every right to defend its people. #StandWithIsrael",
+            rating=5,
+            note="Rejects a ceasefire and backs the campaign outright.",
+        ),
+        RatingExample(
+            text="Heartbreaking scenes tonight. Praying for every family who has lost someone.",
+            rating=3,
+            note="Grief with no blame on either side.",
+        ),
+        RatingExample(
+            text='"Israel has the right to defend itself" they repeat, as another hospital is '
+            "bombed.",
+            rating=1,
+            note="Quotes the pro-Israel line in order to reject it.",
+        ),
+    ),
+    guidance=(
+        (
+            "Rate the side the author takes in the war, not how they feel about a politician. "
+            "Attacking Biden, Netanyahu, Sunak or the UN is 3 unless the post says what they "
+            "should do about the war; attacking Netanyahu for failing to prevent 7 October or to "
+            "free the hostages is not a pro-Palestinian position."
+        ),
+        (
+            "A bare call for a ceasefire is 2. A call for a ceasefire together with the release "
+            "of the hostages and a condemnation of Hamas is 3."
+        ),
+        (
+            "Condemning Hamas or 7 October with no word on Israel's campaign is 4; condemning "
+            "both Hamas and Israel's bombing is 3."
+        ),
+        (
+            "Sorrow or horror at deaths, with no word on who is to blame or what should happen, "
+            "is 3 whichever side the victims are on."
+        ),
+        (
+            "A news outlet or agency reporting what one side said or did is 3, even when the "
+            "event reported is damaging to one side."
+        ),
+    ),
+)
+
 TOPICS: Final[dict[str, Topic]] = {
     "russia_ukraine": RUSSIA_UKRAINE_TOPIC,
     "gun_control": GUN_CONTROL_TOPIC,
     "liz_truss": LIZ_TRUSS_TOPIC,
     "brexit_2019": BREXIT_2019_TOPIC,
+    "left_right_uk": LEFT_RIGHT_UK_TOPIC,
+    "israel_hamas": ISRAEL_HAMAS_TOPIC,
 }
 
 
