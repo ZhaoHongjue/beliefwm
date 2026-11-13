@@ -16,10 +16,11 @@ NEXT_PHASE = torch.ones(2, 4)
 ACTION = torch.tensor([[1.0, 0.5, 3.0, -0.5], [2.0, 0.0, 2.0, 0.0]])
 
 
-def _predictor(news_dim: int = 2) -> PrototypePredictor:
-    predictor = PrototypePredictor(
-        2, PrototypeConfig(count=2, cells_per_user=1.5, news_dim=news_dim)
+def _predictor(news_dim: int = 2, interactions: bool = False) -> PrototypePredictor:
+    config = PrototypeConfig(
+        count=2, cells_per_user=1.5, news_dim=news_dim, interactions=interactions
     )
+    predictor = PrototypePredictor(2, config)
     predictor.set_prototypes(USERS, torch.Generator().manual_seed(0))
     return predictor
 
@@ -70,8 +71,9 @@ def test_assignment_shares_every_user() -> None:
     assert torch.allclose(log_assignment.exp().sum(1), torch.ones(5))
 
 
-def test_untrained_predictor_says_tomorrow_is_today() -> None:
-    predicted = _predictor()(LOG_COUNTS, PHASE, NEXT_PHASE, ACTION)
+@pytest.mark.parametrize("interactions", [False, True])
+def test_untrained_predictor_says_tomorrow_is_today(interactions: bool) -> None:
+    predicted = _predictor(interactions=interactions)(LOG_COUNTS, PHASE, NEXT_PHASE, ACTION)
     assert torch.equal(predicted, LOG_COUNTS)
     assert _predictor().action_dim == 4
 
@@ -101,3 +103,24 @@ def test_news_moves_the_counts() -> None:
 def test_news_needs_a_predictor_that_reads_it() -> None:
     with pytest.raises(ValueError, match="no action"):
         _predictor(news_dim=0)(LOG_COUNTS, PHASE, NEXT_PHASE, ACTION)
+
+
+def test_news_moves_every_prototype_alike_without_interactions() -> None:
+    predictor = _predictor()
+    with torch.no_grad():
+        predictor.linear.weight.normal_(generator=torch.Generator().manual_seed(1))
+    shift = predictor(LOG_COUNTS, PHASE, NEXT_PHASE, ACTION) - predictor(
+        LOG_COUNTS, PHASE, NEXT_PHASE
+    )
+    assert torch.allclose(shift[:, 0], shift[:, 1])
+
+
+def test_interactions_move_each_prototype_by_its_position() -> None:
+    predictor = _predictor(interactions=True)
+    assert predictor.mixing is not None
+    with torch.no_grad():
+        predictor.mixing.weight[:, -1] = torch.tensor([1.0, -1.0])  # tomorrow's pressure
+    predicted = predictor(LOG_COUNTS, PHASE, NEXT_PHASE, ACTION)
+    positions = predictor.positions.detach()
+    expected = LOG_COUNTS + ACTION[:, 3:4] * (positions[:, 0] - positions[:, 1])
+    assert torch.allclose(predicted, expected)

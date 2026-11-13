@@ -24,12 +24,15 @@ class WindowBatch:
         user_window: ``(U,)`` window slot of each author, non-decreasing from 0
             to ``num_windows - 1`` with every window present.
         num_windows: Number of windows.
+        user_stance: ``(U,)`` each author's mean stance score in the window
+            (NaN without a scored post), or ``None`` when no scores are attached.
     """
 
     embeddings: Tensor
     post_user: Tensor
     user_window: Tensor
     num_windows: int
+    user_stance: Tensor | None = None
 
     def __post_init__(self) -> None:
         """Check that the slots are consistent.
@@ -63,6 +66,7 @@ class WindowBatch:
             self.post_user.to(device),
             self.user_window.to(device),
             self.num_windows,
+            None if self.user_stance is None else self.user_stance.to(device),
         )
 
 

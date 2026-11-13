@@ -7,7 +7,7 @@ predicts each prototype's count tomorrow from its position, its count today and
 the two days' calendar and news. The predicted counts' sum is tomorrow's number
 of users and their proportions tomorrow's composition.
 
-Three losses, on pairs of consecutive windows:
+The losses, on pairs of consecutive windows:
 
 * **prediction** -- sliced Wasserstein distance between the prototypes weighted
   by their predicted proportions and tomorrow's users (each weighing the same),
@@ -15,7 +15,11 @@ Three losses, on pairs of consecutive windows:
   users are;
 * **mass** -- squared error of the predicted change of log active users
   (``log`` of the predicted counts' sum minus ``log`` of today's users);
-* **anti-collapse** -- RDMReg on every post belief of the batch, as in BeliefWMv1.
+* **anti-collapse** -- RDMReg on every post belief of the batch, as in BeliefWMv1;
+* **user consistency** (optional, off at weight 0) -- one person's posts
+  together, different people apart, as in BeliefWMv1. The other losses reward
+  whatever tells the days apart, which is the topic; this one keeps what stays
+  with a person, which is where the stance is.
 
 Both windows go through the same encoder with gradients on both sides: no
 stop-gradient and no target network. Stance scores never enter training.
@@ -32,6 +36,7 @@ from torch import Tensor, nn
 from beliefwm.loss.anticollapse import rdmreg
 from beliefwm.loss.prediction import sliced_wasserstein
 from beliefwm.loss.slicing import unit_directions
+from beliefwm.loss.user_consistency import user_consistency
 from beliefwm.loss.volume import log_volume_error
 from beliefwm.model.batch import TransitionBatch, WindowBatch
 from beliefwm.model.belief_wm_v1 import LossRandomness, LossTerms
@@ -61,6 +66,9 @@ class BeliefWMv4(nn.Module):
         self.config = config or BeliefWMv4Config()
         self.encoder = BeliefEncoder(self.config.encoder)
         self.predictor = PrototypePredictor(self.config.encoder.belief_dim, self.config.predictor)
+        self.stance_head: nn.Linear | None = None
+        if self.config.weights.stance:
+            self.stance_head = nn.Linear(self.config.encoder.belief_dim, 1)
 
     def users(self, windows: WindowBatch) -> Tensor:
         """``(U, d)`` one belief per author of the batch's windows."""
@@ -158,8 +166,46 @@ class BeliefWMv4(nn.Module):
             randomness.target,
         )
         weights = self.config.weights
+        consistency = None
+        if weights.user_consistency:
+            consistency = weights.user_consistency * self._consistency(
+                (beliefs, users, source), (target_beliefs, target_users, target)
+            )
+        stance = None
+        if self.stance_head is not None:
+            stance = weights.stance * self._stance_error(
+                torch.cat([users, target_users]), source.user_stance, target.user_stance
+            )
         return LossTerms(
             prediction=weights.prediction * shape / source.num_windows,
             anticollapse=weights.anticollapse * anticollapse,
+            user_consistency=consistency,
             mass=weights.mass * mass,
+            stance=stance,
         )
+
+    def _stance_error(self, users: Tensor, *stances: Tensor | None) -> Tensor:
+        """Mean squared error of the stance readout over the authors with a score.
+
+        Raises:
+            ValueError: If a window batch carries no stance scores.
+        """
+        if self.stance_head is None or any(stance is None for stance in stances):
+            raise ValueError("the stance loss needs batches with stance scores")
+        observed = torch.cat([stance for stance in stances if stance is not None])
+        scored = ~torch.isnan(observed)
+        if not bool(scored.any()):
+            return users.new_zeros(())
+        predicted: Tensor = self.stance_head(users[scored]).squeeze(1)
+        return (predicted - observed[scored]).square().mean()
+
+    @staticmethod
+    def _consistency(*sides: tuple[Tensor, Tensor, WindowBatch]) -> Tensor:
+        """Mean user-consistency loss of the given (post beliefs, users, windows)."""
+        terms = [
+            user_consistency(
+                beliefs, windows.post_user, users, windows.user_window, windows.num_windows
+            )
+            for beliefs, users, windows in sides
+        ]
+        return torch.stack(terms).mean()

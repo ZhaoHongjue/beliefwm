@@ -83,6 +83,23 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
         default=None,
         help="How many prototypes a user goes to on average; it sets the temperature.",
     )
+    parser.add_argument(
+        "--interactions",
+        action="store_true",
+        help="Let the calendar and the news move each prototype by its position.",
+    )
+    parser.add_argument(
+        "--user-consistency",
+        type=float,
+        default=None,
+        help="Weight of the user-consistency loss (0 leaves it out).",
+    )
+    parser.add_argument(
+        "--stance-weight",
+        type=float,
+        default=None,
+        help="Weight of the stance-readout loss, a diagnostic (0 leaves it out).",
+    )
     parser.add_argument("--epochs", type=int, default=None)
     parser.add_argument("--folds", type=int, default=DEFAULT_FOLDS)
     parser.add_argument("--device", default="cpu")
@@ -101,6 +118,14 @@ def configs(args: argparse.Namespace) -> tuple[BeliefWMv4Config, TrainConfig]:
         predictor = replace(predictor, count=args.prototypes)
     if args.cells_per_user is not None:
         predictor = replace(predictor, cells_per_user=args.cells_per_user)
+    if args.interactions:
+        predictor = replace(predictor, interactions=True)
+    if args.user_consistency is not None:
+        model = replace(
+            model, weights=replace(model.weights, user_consistency=args.user_consistency)
+        )
+    if args.stance_weight is not None:
+        model = replace(model, weights=replace(model.weights, stance=args.stance_weight))
     model = replace(model, predictor=predictor)
     train_config = TrainConfig(device=args.device, stride_mix=(1,))
     if args.epochs is not None:
@@ -139,6 +164,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     spec = get_dataset(args.dataset)
     series = load_series(spec, args.window, min_users=args.min_users, since=args.since)
+    stances = load_post_stances(spec, since=args.since)
     index = WindowIndex.from_store(
         # Read into RAM: training revisits every window each epoch, and a busy
         # machine evicts a memory map from the page cache between visits.
@@ -146,8 +172,8 @@ def main(argv: list[str] | None = None) -> int:
         args.window,
         min_users=args.min_users,
         since=args.since,
+        post_stances=stances if args.stance_weight else None,
     )
-    stances = load_post_stances(spec, since=args.since)
     try:
         feed, shift, arms = arms_of(spec, args, series)
     except ValueError as error:

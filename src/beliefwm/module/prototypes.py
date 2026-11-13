@@ -14,8 +14,11 @@ with ``d`` a day's calendar phase and (optionally) news, and ``f`` linear and
 shared by every kind. ``f`` sees one kind at a time -- never the whole table of
 counts nor any statistic of the crowd -- so it cannot tell the training days
 apart; a negative weight on ``log n_k`` pulls a kind back to its usual size,
-which is how the composition reverts. ``f`` starts at zero, so an untrained
-predictor says "tomorrow is today".
+which is how the composition reverts. With ``interactions`` on, ``f`` also
+holds ``c_k^T M [d_t, d_{t+1}]``: the days move each kind by its position, so a
+news day or a weekday can bring more of one kind of people than of another,
+not only more people. ``f`` starts at zero, so an untrained predictor says
+"tomorrow is today".
 
 The prototypes start on users drawn from the training windows
 (:meth:`PrototypePredictor.set_prototypes`). ``tau`` is set so that a user goes
@@ -53,11 +56,14 @@ class PrototypeConfig:
             ``count``; it sets the temperature.
         news_dim: Width of one day's news; 0 reads no news. The action of a
             transition holds both days', ``2 * news_dim`` values.
+        interactions: Let the two days' calendar and news move each prototype
+            by its position (``c_k^T M [d_t, d_{t+1}]``), not every one alike.
     """
 
     count: int = 32
     cells_per_user: float = 2.0
     news_dim: int = 0
+    interactions: bool = False
 
     def __post_init__(self) -> None:
         if not 1.0 < self.cells_per_user < self.count:
@@ -87,6 +93,11 @@ class PrototypePredictor(nn.Module):
         self.linear = nn.Linear(belief_dim + 1 + 2 * day, 1)
         nn.init.zeros_(self.linear.weight)
         nn.init.zeros_(self.linear.bias)
+        # M of c_k^T M [d_t, d_{t+1}]; None when the days move every prototype alike.
+        self.mixing: nn.Linear | None = None
+        if self.config.interactions:
+            self.mixing = nn.Linear(2 * day, belief_dim, bias=False)
+            nn.init.zeros_(self.mixing.weight)
         self.register_buffer("temperature", torch.ones(()))
         self.register_buffer("count_center", torch.zeros(()))
 
@@ -179,13 +190,16 @@ class PrototypePredictor(nn.Module):
         elif action is not None:
             raise ValueError("this predictor reads no action")
         windows, count = log_counts.shape
+        both = torch.cat(days, dim=1)
         inputs = torch.cat(
             [
                 self.positions.unsqueeze(0).expand(windows, count, -1),
                 (log_counts - self.count_center).unsqueeze(2),
-                torch.cat(days, dim=1).unsqueeze(1).expand(windows, count, -1),
+                both.unsqueeze(1).expand(windows, count, -1),
             ],
             dim=2,
         )
         change: Tensor = self.linear(inputs).squeeze(2)
+        if self.mixing is not None:
+            change = change + self.mixing(both) @ self.positions.T
         return log_counts + change

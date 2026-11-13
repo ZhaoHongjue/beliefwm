@@ -44,6 +44,18 @@ class WindowPosts:
     num_users: int
 
 
+def _user_means(
+    values: NDArray[np.float64], post_user: NDArray[np.int64], num_users: int
+) -> NDArray[np.float32]:
+    """``(U,)`` each author's mean of the non-NaN post values; NaN if there is none."""
+    scored = ~np.isnan(values)
+    counts = np.bincount(post_user[scored], minlength=num_users)
+    sums = np.bincount(post_user[scored], weights=values[scored], minlength=num_users)
+    means = np.full(num_users, np.nan)
+    np.divide(sums, counts, out=means, where=counts > 0)
+    return means.astype(np.float32)
+
+
 class WindowIndex:
     """The retained windows of a dataset and access to their posts.
 
@@ -55,6 +67,9 @@ class WindowIndex:
         min_users: Drop windows with fewer distinct authors.
         since: Drop posts before this moment; the first window starts at the
             earliest post kept, as in :func:`beliefwm.population.load.load_series`.
+        post_stances: ``(N,)`` every post's stance score (NaN: not scored). With
+            it, batches carry each author's mean stance, for a model whose loss
+            reads it.
 
     Raises:
         ValueError: If the arrays differ in length or no post is kept.
@@ -69,9 +84,13 @@ class WindowIndex:
         *,
         min_users: int = DEFAULT_MIN_USERS,
         since: datetime | None = None,
+        post_stances: NDArray[np.float64] | None = None,
     ) -> None:
         if not embeddings.shape[0] == times.size == users.size:
             raise ValueError("embeddings, times and users must cover the same posts")
+        if post_stances is not None and post_stances.size != times.size:
+            raise ValueError("post_stances must cover the same posts")
+        self.post_stances = post_stances
         kept = np.arange(times.size, dtype=np.int64)
         if since is not None:
             kept = np.flatnonzero(times >= int(since.timestamp())).astype(np.int64)
@@ -102,6 +121,7 @@ class WindowIndex:
         *,
         min_users: int = DEFAULT_MIN_USERS,
         since: datetime | None = None,
+        post_stances: NDArray[np.float64] | None = None,
     ) -> WindowIndex:
         """The windows of a dataset's embedding store (e.g. width ``"3h"``)."""
         seconds = parse_duration(width) if isinstance(width, str) else width
@@ -112,6 +132,7 @@ class WindowIndex:
             seconds,
             min_users=min_users,
             since=since,
+            post_stances=post_stances,
         )
 
     @property
@@ -151,11 +172,17 @@ class WindowIndex:
         rows = np.concatenate([w.rows for w in windows])
         post_user = np.concatenate([w.post_user + o for w, o in zip(windows, offsets, strict=True)])
         user_window = np.repeat(np.arange(len(windows)), [w.num_users for w in windows])
+        stance = None
+        if self.post_stances is not None:
+            stance = torch.from_numpy(
+                _user_means(self.post_stances[rows], post_user, user_window.size)
+            ).to(device)
         return WindowBatch(
             torch.from_numpy(np.asarray(self.embeddings[rows], dtype=np.float32)).to(device),
             torch.from_numpy(post_user).to(device),
             torch.from_numpy(user_window).to(device),
             len(windows),
+            stance,
         )
 
     def transitions(

@@ -67,12 +67,14 @@ class LossTerms:
         user_consistency: Weighted user-consistency loss of a model that has
             it, else ``None``.
         mass: Weighted mass loss of a model that predicts it, else ``None``.
+        stance: Weighted stance-readout loss of a model trained with it, else ``None``.
     """
 
     prediction: Tensor
     anticollapse: Tensor
     user_consistency: Tensor | None = None
     mass: Tensor | None = None
+    stance: Tensor | None = None
 
     @property
     def total(self) -> Tensor:
@@ -83,6 +85,8 @@ class LossTerms:
         total = total + self.anticollapse
         if self.user_consistency is not None:
             total = total + self.user_consistency
+        if self.stance is not None:
+            total = total + self.stance
         return total
 
     def values(self) -> dict[str, float]:
@@ -95,6 +99,8 @@ class LossTerms:
             values["user_consistency"] = float(self.user_consistency.detach())
         if self.mass is not None:
             values["mass"] = float(self.mass.detach())
+        if self.stance is not None:
+            values["stance"] = float(self.stance.detach())
         return values
 
 

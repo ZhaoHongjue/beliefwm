@@ -11,10 +11,11 @@ import torch
 from beliefwm.loss.anticollapse import TargetConfig
 from beliefwm.loss.prediction import sliced_wasserstein
 from beliefwm.loss.slicing import unit_directions
+from beliefwm.loss.user_consistency import user_consistency
 from beliefwm.model.batch import TransitionBatch, VolumeBatch, WindowBatch
 from beliefwm.model.belief_wm_v1 import LossRandomness
 from beliefwm.model.belief_wm_v4 import BeliefWMv4, window_log_counts
-from beliefwm.model.config import BeliefWMv4Config
+from beliefwm.model.config import BeliefWMv4Config, BeliefWMv4Weights
 from beliefwm.module.encoder import EncoderConfig
 from beliefwm.module.measure import Measure
 from beliefwm.module.prototypes import PrototypeConfig
@@ -146,3 +147,53 @@ def test_v4_needs_consecutive_windows_volumes_and_phases() -> None:
         model.loss(replace(BATCH, volume=replace(VOLUME, source_phase=None)), _randomness())
     with pytest.raises(ValueError, match="stride"):
         model.loss(replace(BATCH, stride=2), _randomness())
+
+
+def test_user_consistency_is_added_when_weighted() -> None:
+    weights = BeliefWMv4Weights(user_consistency=0.5)
+    model = _model(replace(CONFIG, weights=weights))
+    terms = model.loss(BATCH, _randomness())
+    assert terms.user_consistency is not None
+    with torch.no_grad():
+        expected = []
+        for windows in (BATCH.source, BATCH.target):
+            beliefs = model.encoder(windows.embeddings)
+            expected.append(
+                user_consistency(
+                    beliefs, windows.post_user, model.users(windows), windows.user_window, 2
+                )
+            )
+    assert float(terms.user_consistency.detach()) == pytest.approx(
+        0.5 * float(torch.stack(expected).mean()), rel=1e-5
+    )
+    plain = _model().loss(BATCH, _randomness())
+    assert float(terms.total.detach()) == pytest.approx(
+        float(plain.total.detach()) + float(terms.user_consistency.detach()), rel=1e-5
+    )
+
+
+def test_stance_readout_is_added_when_weighted() -> None:
+    weights = BeliefWMv4Weights(stance=2.0)
+    model = _model(replace(CONFIG, weights=weights))
+    assert model.stance_head is not None and _model().stance_head is None
+    with pytest.raises(ValueError, match="stance scores"):
+        model.loss(BATCH, _randomness())
+    source_stance = torch.linspace(-1.0, 1.0, BATCH.source.num_users)
+    source_stance[0] = float("nan")
+    target_stance = torch.full((BATCH.target.num_users,), 0.5)
+    batch = replace(
+        BATCH,
+        source=replace(BATCH.source, user_stance=source_stance),
+        target=replace(BATCH.target, user_stance=target_stance),
+    )
+    terms = model.loss(batch, _randomness())
+    assert terms.stance is not None
+    with torch.no_grad():
+        users = torch.cat([model.users(batch.source), model.users(batch.target)])
+        observed = torch.cat([source_stance, target_stance])
+        scored = ~torch.isnan(observed)
+        error = (model.stance_head(users[scored]).squeeze(1) - observed[scored]).square().mean()
+    assert float(terms.stance.detach()) == pytest.approx(2.0 * float(error), rel=1e-5)
+    assert "stance" in terms.values()
+    torch.autograd.backward(terms.total)
+    assert model.stance_head.weight.grad is not None

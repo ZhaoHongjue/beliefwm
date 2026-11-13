@@ -56,14 +56,16 @@ class EpochLosses:
     Attributes:
         prediction: Prediction loss.
         anticollapse: Anti-collapse loss.
-        user_consistency: User-consistency loss (BeliefWMv1 and BeliefWMv2 only).
+        user_consistency: User-consistency loss (``None`` for a model without the term).
         mass: Mass loss (BeliefWMv2, BeliefWMv3 and BeliefWMv4 only).
+        stance: Stance-readout loss (a BeliefWMv4 trained with it only).
     """
 
     prediction: float
     anticollapse: float
     user_consistency: float | None
     mass: float | None = None
+    stance: float | None = None
 
 
 @dataclass(slots=True)
@@ -79,7 +81,7 @@ class TrainResult:
     history: list[EpochLosses] = field(default_factory=list)
 
 
-_TERMS = ("prediction", "anticollapse", "user_consistency", "mass")
+_TERMS = ("prediction", "anticollapse", "user_consistency", "mass", "stance")
 
 
 def _sums(terms: LossTerms, weight: int, totals: NDArray[np.float64]) -> None:
@@ -240,7 +242,10 @@ def train(
     prototypes = (
         _start_prototypes(model, index, chains, config) if isinstance(model, BeliefWMv4) else None
     )
-    has_consistency = not isinstance(model, BeliefWMv3 | BeliefWMv4)
+    has_consistency = not isinstance(model, BeliefWMv3) and (
+        not isinstance(model, BeliefWMv4) or model.config.weights.user_consistency != 0.0
+    )
+    has_stance = isinstance(model, BeliefWMv4) and model.stance_head is not None
     parameters = list(model.parameters())
     optimizer = torch.optim.AdamW(
         [{"params": parameters, "weight_decay": config.weight_decay}], lr=config.lr
@@ -283,6 +288,7 @@ def train(
             float(mean[1]),
             float(mean[2]) if has_consistency else None,
             float(mean[3]) if has_mass else None,
+            float(mean[4]) if has_stance else None,
         )
         result.history.append(losses)
         if (epoch + 1) % max(1, config.epochs // 10) == 0:

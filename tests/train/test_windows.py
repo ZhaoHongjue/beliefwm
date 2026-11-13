@@ -87,3 +87,16 @@ def test_inputs_are_checked() -> None:
         WindowIndex(EMBEDDINGS[:0], TIMES[:0], USERS[:0], 10)
     with pytest.raises(ValueError, match="no posts"):
         WindowIndex(EMBEDDINGS, TIMES, USERS, 10, since=datetime.fromtimestamp(10**6, tz=UTC))
+
+
+def test_batches_carry_each_authors_mean_stance() -> None:
+    # Window 1 holds two posts of author 5; window 0 authors 2 (row 1) and 7 (row 0).
+    stances = np.array([1.0, np.nan, 0.5, -1.5, 2.0, np.nan])
+    index = WindowIndex(EMBEDDINGS, TIMES, USERS, 3 * 3600, min_users=1, post_stances=stances)
+    batch = index.batch(np.array([1, 0]), "cpu")
+    assert batch.user_stance is not None
+    assert batch.user_stance[0].item() == pytest.approx(-0.5)
+    assert torch.isnan(batch.user_stance[1]) and batch.user_stance[2].item() == pytest.approx(1.0)
+    assert _index().batch(np.array([0]), "cpu").user_stance is None
+    with pytest.raises(ValueError, match="post_stances"):
+        WindowIndex(EMBEDDINGS, TIMES, USERS, 3 * 3600, post_stances=stances[:3])

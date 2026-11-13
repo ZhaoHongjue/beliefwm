@@ -102,6 +102,28 @@ class BeliefWMv3Config:
 
 
 @dataclass(frozen=True, slots=True)
+class BeliefWMv4Weights:
+    """How much each BeliefWMv4 loss counts in the total.
+
+    Attributes:
+        prediction: Shape of the predicted crowd vs the observed crowd.
+        mass: Predicted vs observed change of log active users.
+        anticollapse: Beliefs' distribution vs the sparse target.
+        user_consistency: One person's posts together, different people apart;
+            0 leaves the term out.
+        stance: A linear readout of each author's belief vs the author's mean
+            stance score; 0 leaves the term and the readout out. A diagnostic:
+            it tells the encoder what to keep with labels.
+    """
+
+    prediction: float = 1.0
+    mass: float = 1.0
+    anticollapse: float = 1.0
+    user_consistency: float = 0.0
+    stance: float = 0.0
+
+
+@dataclass(frozen=True, slots=True)
 class BeliefWMv4Config:
     """Everything that defines a BeliefWMv4 model and its losses.
 
@@ -110,11 +132,11 @@ class BeliefWMv4Config:
         predictor: Number of prototypes and the news the predictor reads.
         target: The anti-collapse target distribution and its slices.
         prediction_slices: Projection directions for the prediction loss.
-        weights: Weights of the three losses (the same three as BeliefWMv3's).
+        weights: Weights of the losses.
     """
 
     encoder: EncoderConfig = field(default_factory=EncoderConfig)
     predictor: PrototypeConfig = field(default_factory=PrototypeConfig)
     target: TargetConfig = field(default_factory=TargetConfig)
     prediction_slices: int = 256
-    weights: BeliefWMv3Weights = field(default_factory=BeliefWMv3Weights)
+    weights: BeliefWMv4Weights = field(default_factory=BeliefWMv4Weights)

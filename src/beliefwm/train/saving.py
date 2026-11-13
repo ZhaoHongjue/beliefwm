@@ -24,6 +24,7 @@ from beliefwm.model.config import (
     BeliefWMv3Config,
     BeliefWMv3Weights,
     BeliefWMv4Config,
+    BeliefWMv4Weights,
     LossWeights,
 )
 from beliefwm.module.encoder import EncoderConfig
@@ -78,7 +79,7 @@ def _v4_config(raw: dict[str, Any]) -> BeliefWMv4Config:
         predictor=PrototypeConfig(**raw["predictor"]),
         target=TargetConfig(**raw["target"]),
         prediction_slices=int(raw["prediction_slices"]),
-        weights=BeliefWMv3Weights(**raw["weights"]),
+        weights=BeliefWMv4Weights(**raw["weights"]),
     )
 
 
