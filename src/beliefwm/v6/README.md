@@ -1,0 +1,150 @@
+# `beliefwm.v6` — BeliefWMv6: stance prototypes and how their shares move
+
+A belief world model built on soft clustering. A linear encoder turns a tweet's language-model embedding into a belief vector; `K` learned prototypes are directions of that space, and every belief is assigned softly to them. The crowd of a time window is described by its **composition**: the mean assignment of the users active in it. A small predictor carries a state across windows and forecasts the coming compositions. No stance label is used anywhere in training.
+
+```
+v6/
+├── data.py      a corpus cut into windows of user-windows ("slots"), and every user's retweets
+├── model.py     BeliefWMv6: linear encoder, slow copy, prototypes; CompositionPredictor
+├── fit.py       training: a batch of users (person loss) and runs of windows (dynamics loss)
+├── evaluate.py  readings of a trained model and their scores
+└── report.py    the figures and the HTML report
+```
+
+Scripts: `scripts/run_belief_wm_v6.py` (train one model and print every score; `--fold k` for the expanding folds), `scripts/report_belief_wm_v6.py` (the report of a saved model), and for the news tests `scripts/embed_news.py`, `scripts/fetch_gdelt_gkg.py` and `scripts/build_gdelt_news.py`. It reads the reaction tables and Qwen3 embeddings of [`reactions`](../reactions/README.md).
+
+## The model
+
+**Data.** Time is cut into 3-hour windows. A *slot* is one user in one window: everything they posted or retweeted in it. A window's crowd is its slots.
+
+**Encoder and prototypes.** `b = W e`, one linear map from the 1024-d embedding (centred on the training items, unit length) to 16 dimensions. `K = 8` prototypes; a belief goes to them by `softmax(cos(b, c_k) / 0.1)`. A slot's belief is the mean belief of its items, and a window's composition `pi` is the mean assignment of its slots.
+
+**Person loss** (what makes the prototypes stances). For a batch of 1,024 users, each user's retweets are cut into two disjoint halves of 16 items. One half goes through the encoder and predicts the other half's assignment, which is read by a slowly moving copy of the encoder (momentum 0.99) and balanced over the batch with Sinkhorn so that every prototype holds the same share of users. The topic of the day cannot tell two people apart; a stance can.
+
+**Predictor.** In centred log-ratio coordinates, a window's composition is a noisy reading of a state `s`, the conversation's deviation from its usual composition:
+
+```
+y_t      = clr(pi_t) - usual
+g_t      = N_t / (N_t + n0)                  how much a window of N_t users is trusted
+s_t      = (1 - g_t) * rho * s_{t-1} + g_t * y_t
+clr(pi_{t+h}) = usual + rho^h * s_t
+```
+
+Three things are learned: the usual composition, how much of a deviation survives one window (`rho`), and how many users a window needs to count as much as everything before it (`n0`). The dynamics loss is the KL divergence of the forecast from the next window's composition as the slow encoder reads it. **It trains the predictor only**: its gradient is stopped before the encoder and the prototypes (see the ablation).
+
+## How to run
+
+```bash
+uv run python scripts/run_belief_wm_v6.py --save outputs/v6/final     # train on days < 115, save model and scores
+uv run python scripts/report_belief_wm_v6.py outputs/v6/final        # figures + report.html in outputs/v6/final/report
+uv run python scripts/run_belief_wm_v6.py --fold 0 --seed 0          # one of the five expanding folds
+```
+
+One model trains in about four minutes on one RTX 2080 Ti.
+
+## Results on `uk_liz_truss` (2026-11-14)
+
+Protocol: 166 days from 2022-06-01. Five expanding folds: the first 83 days train the first model, the rest is five test blocks, and fold `k` trains from scratch on everything before its block (embedding centre, retweets, predictor). The main model and every ablation of a mechanism that is in the model have three seeds over the same five folds; the sweeps of K and of the belief dimension and the rejected ideas have one (seed 0) (`scripts/run_belief_wm_v6_folds.sh`, pooled by `scripts/tabulate_belief_wm_v6.py`). Stance scores are used for scoring only.
+
+### What the prototypes are
+
+Read on the model trained on the days before 2022-09-24 (`outputs/v6/final/report/report.html`, with the map of users, the daily composition and the forecasts as figures). Users are placed from their retweets **without** any camp hashtag, so a camp is never read off its own tag; the numbers are how many times more of a camp sits on a prototype than of all users.
+
+| Prototype | Mean LLM stance of its users | Who is there |
+|---|---|---|
+| P1–P4 | −0.46 to −0.43 | the anti-government majority: "Tories out" 1.2–1.4×, strikes/left 1.2–1.6×, rejoin EU 1.1–1.3×. P1 is the `#ToriesOut<n>` chain posters (×5), P4 the Labour-conference crowd; the four are otherwise hard to tell apart |
+| P5 | −0.39 | Scottish independence 5.5× (`#snp22` ×8.9, `#scottishindependence` ×7.0) |
+| P6 | −0.32 | the largest and mildest: politics-watchers (`#timesradio`, `#waughonpolitics`), "for Sunak" 1.6× |
+| P7 | +0.36 | the populist right: "for Johnson" 10.8×, "for Truss" 7.4× (`#bringbackboris` ×10.6, `#gbnews` ×10.2, `#neverrishi` ×10.2) |
+| P8 | +0.46 | Truss's supporters: "for Truss" 7.6×, "for Johnson" 5.4× (`#lizforleader` ×8.5) |
+
+The balanced assignment gives every prototype the same share of users, so the large anti-government majority is cut into four near-copies (P1–P4). That is the price of the constraint that keeps the prototypes from collapsing (see "no Sinkhorn balance" below).
+
+### Stances, not topics
+
+`user stance R2`: cross-validated ridge R2 of a user's mean LLM stance from their mean prototype assignment (users with at least 5 scored items in the period), on the training period and on the unseen test block. `same half`: how often two random halves of a user's retweets land on the same prototype (chance from the prototypes' sizes). `NMI with topics`: normalised mutual information between an item's prototype and its cluster among 30 k-means clusters of the raw text embeddings. `stance inside topics`: share of the items' stance variance the prototypes explain after the topic clusters' means are taken off.
+
+| Variant | seeds | user stance R2, seen period | unseen block | same half of a user's retweets (chance) | NMI with topics | stance inside topics | prototypes in use |
+|---|---|---|---|---|---|---|---|
+| **BeliefWMv6** | 3 | 0.658 | 0.408 | 0.46 (0.17) | 0.053 | 0.079 | 6.7 |
+| no person loss (the encoder stays as initialised) | 3 | 0.183 | 0.138 | 0.49 (0.46) | 0.081 | 0.006 | 3.8 |
+| text only: PCA beliefs, k-means prototypes | 3 | 0.280 | 0.286 | 0.50 (0.43) | 0.448 | 0.007 | 3.4 |
+| no Sinkhorn balance | 3 | 0.105 | 0.228 | 1.00 (1.00) | 0.209 | 0.004 | 1.0 |
+| no slow encoder (momentum 0) | 3 | 0.644 | 0.385 | 0.46 (0.17) | 0.050 | 0.074 | 6.7 |
+| MLP encoder (256 hidden) | 3 | 0.656 | 0.386 | 0.46 (0.18) | 0.042 | 0.069 | 6.6 |
+| 6 retweets per half instead of 16 | 3 | 0.609 | 0.317 | 0.28 (0.15) | 0.036 | 0.057 | 7.2 |
+| dynamics loss reaches the encoder | 3 | 0.652 | 0.393 | 0.43 (0.17) | 0.054 | 0.075 | 6.9 |
+| K = 4 | 1 | 0.603 | 0.309 | 0.62 (0.30) | 0.040 | 0.056 | 3.6 |
+| K = 6 | 1 | 0.646 | 0.376 | 0.51 (0.20) | 0.046 | 0.073 | 5.5 |
+| K = 12 | 1 | 0.654 | 0.402 | 0.38 (0.13) | 0.056 | 0.080 | 9.2 |
+| K = 16 | 1 | 0.659 | 0.427 | 0.34 (0.11) | 0.055 | 0.085 | 11.8 |
+| 8-d beliefs | 1 | 0.637 | 0.363 | 0.41 (0.16) | 0.050 | 0.077 | 6.8 |
+| 32-d beliefs | 1 | 0.652 | 0.396 | 0.49 (0.18) | 0.046 | 0.080 | 6.5 |
+
+- **The person loss is what makes stances.** Text alone (PCA + k-means) gives prototypes that are the topics (NMI 0.45) and say nothing about stance inside a topic (0.007); with the person loss the prototypes are almost unrelated to the topics (0.05) and carry stance inside them (0.079).
+- **Sinkhorn balance is necessary**: without it every user goes to one prototype.
+- **16 retweets per half instead of 6** is the largest gain on unseen data (0.32 to 0.41): six retweets are too noisy a reading of a person.
+- **The slow encoder helps a little** (0.385 to 0.408 on unseen data, and a steadier forecast across seeds); **an MLP encoder is no better than the linear one** (0.386 against 0.408 on unseen data), so the linear map is kept: it is simpler, its axes can be read, and it does not score lower.
+- **Letting the dynamics loss reach the encoder changes nothing** for the representation (0.393 against 0.408), so it is kept out: the encoder is then independent of the predictor.
+- More prototypes read stance slightly better on unseen data (K = 16: 0.427) but each is less of a person's own (same half 0.34 against 0.46); 8 is the compromise. 16 dimensions are enough.
+
+### Dynamics
+
+Day-ahead: at the end of day `d` the model forecasts the composition of the whole day `d + 1` (its state decays through the day's eight windows; the windows are weighted by the usual share of a day's users). KL divergence of the forecast from the observed composition, weighted by users, pooled over the folds. Baselines in the model's own space: persistence (today's composition), the training mean, and a daily reversion (an AR(1) pull of today's composition toward the training mean, fitted on the training days).
+
+| Variant | seeds | day-ahead KL | vs persistence | vs daily reversion | vs mean | next-window KL (persistence) |
+|---|---|---|---|---|---|---|
+| **BeliefWMv6** | 3 | 0.0075 ± 0.0002 | +29% (0.0106) | +15% (0.0088) | +49% (0.0147) | 0.0088 (0.0099) |
+| one gain for every window | 3 | 0.0079 ± 0.0002 | +25% (0.0106) | +10% (0.0088) | +46% (0.0147) | 0.0088 (0.0099) |
+| no state: last window only (gain 1) | 3 | 0.0086 ± 0.0004 | +19% (0.0106) | +2% (0.0088) | +42% (0.0147) | 0.0088 (0.0099) |
+| daily windows | 3 | 0.0092 ± 0.0003 | +16% (0.0110) | -1% (0.0091) | +40% (0.0152) | 0.0092 (0.0110) |
+| trained 1 to 8 windows ahead | 1 | 0.0075 | +32% (0.0109) | +16% (0.0089) | +45% (0.0136) | 0.0093 (0.0102) |
+| drifting usual composition (one gain) | 1 | 0.0083 | +24% (0.0109) | +7% (0.0089) | +39% (0.0136) | 0.0090 (0.0102) |
+| dynamics loss reaches the encoder | 3 | 0.0079 ± 0.0008 | +26% (0.0107) | +13% (0.0090) | +49% (0.0155) | 0.0087 (0.0094) |
+| no slow encoder (momentum 0) | 3 | 0.0082 ± 0.0007 | +27% (0.0111) | +12% (0.0092) | +48% (0.0156) | 0.0092 (0.0103) |
+| MLP encoder (256 hidden) | 3 | 0.0100 ± 0.0010 | +20% (0.0126) | +10% (0.0111) | +56% (0.0227) | 0.0098 (0.0110) |
+| no person loss (random encoder) | 3 | 0.0287 ± 0.0024 | +19% (0.0356) | +7% (0.0309) | +49% (0.0567) | 0.0211 (0.0231) |
+| text only (PCA, k-means) | 3 | 0.0517 ± 0.0016 | +17% (0.0621) | +9% (0.0567) | +65% (0.1486) | 0.0364 (0.0391) |
+
+- The model beats **persistence by 29%, the training mean by 49% and the daily reversion by 15%**, with a seed spread of 0.0002.
+- **Where the gain over the daily reversion comes from**: 3-hour windows (daily windows give exactly the daily reversion), a state carried across windows (0.0086 without it, 0.0079 with it), and trusting a window by its number of users (0.0079 to 0.0075); each step is larger than the seed spread, three seeds each. KL values of variants with another encoder are in another space, so compare their gains over the baselines, not the KL itself. Windows differ a hundredfold in size; one gain cannot weigh a night window of thirty users and a peak window of three thousand.
+- What the predictor learned: a deviation keeps 0.87 per 3 hours (half-life about 15 hours), and a window of about 134 users counts as much as the state before it.
+- Forecast error by horizon (figure `horizons.png` of the report): the model is below both the last window and the training mean at every horizon from 3 to 48 hours.
+
+### What was tried and is not in the model
+
+Each of these was meant to solve a specific problem; none earned its place.
+
+| Idea | Problem it was meant to solve | Result |
+|---|---|---|
+| News tilting the composition (COLING feed: LLM direction, attention) | the news as a condition of the dynamics | same as the news shifted to wrong days |
+| News placed in the belief space by the encoder (COLING feed, 8,437 articles) | news content rather than three numbers | −1.0% KL in the same window, better than 12 of 12 placebos; nothing when lagged |
+| The same with 56,320 UK news titles from GDELT (median 33 per window) | the COLING feed is thin and mostly not about UK politics | −0.7% in the same window (12 of 12 placebos); nothing when lagged; count and tone nothing |
+| A usual composition per time of day | a daily rhythm of who is online | no gain |
+| A slowly drifting usual composition | the usual composition of the test period differs from the training period's | worse (0.0083) |
+| Training 1 to 8 windows ahead | the model is trained one window ahead and scored a day ahead | 0.0075 against 0.0076 with one gain, inside the seed spread |
+| Separate decay for deviations carried by fresh and by old tweets | a new viral tweet may last longer than a dying one | −0.4% |
+| A decay of its own for every prototype; a full transition matrix | camps may fade at different speeds or set each other off | −0.1%; the matrix is worse (+9%) |
+| Tweet volume (level, change) tilting the composition | surges may bring one camp more than another | within ±0.5% |
+| The dynamics loss shaping the encoder | a belief space made to be predictable | no gain for the representation (above) |
+
+### News as a condition, on the day level (`--news`)
+
+The 3-hour tests above ask too much of the news' timing. A coarser test: tilt the day-ahead forecast toward the composition of the target day's news, `clr(forecast) + gain × clr(news of that day)`, where the news titles are read by the same encoder and prototypes and the one gain is fitted on the training days. This is a what-if on the news of the day being forecast, not a forecast from earlier news (yesterday's news does not help). Placebo: the same news shifted to 14 wrong days. Three seeds, five folds:
+
+| Feed | fold 1 | fold 2 | fold 3 | fold 4 | fold 5 | pooled | wrong days, pooled |
+|---|---|---|---|---|---|---|---|
+| GDELT UK titles (56,320) | 0.0% | −0.1% | −3.9% | −4.3% | −5.2% | −2.6% (each seed: −3.3, −2.8, −1.7) | +0.6% |
+| COLING feed (8,437) | −3.8% | +0.4% | −7.4% | +8.6% | +6.9% | +1.1% | +0.2% |
+
+(change of the day-ahead KL; negative is better.) With the GDELT titles the tilt never hurts, its fitted gain grows as the training period comes to include the Truss government (0.01 to 0.11), and in the last three folds it beats nearly every wrong-day shift. With the COLING feed it does not hold. So there is a small, real same-day relation between what the UK news is about and who speaks, visible only with the larger feed and only once the training period includes the crisis; at 2.6% it is too small and too feed-dependent to be made a part of the model, and it is kept as an evaluation (`news_tilt` in `evaluate.py`).
+
+On the daily level the only other relation of the GDELT news to the tweets that stands against wrong-day placebos is the number of articles naming Liz Truss with the number of tweets on the same day (r = 0.22 for the changes); news tone does not go with the stance of the tweets, and yesterday's news goes with nothing today. So on this corpus the news says how busy a day is, not who speaks.
+
+## Limits
+
+- **The dynamics are simple**: one decay rate and a filter. Every richer structure tried above failed out of sample. The model forecasts how a shock fades, not which shock comes.
+- **Nothing conditions the dynamics inside the model.** The news of the target day improves the day-ahead forecast by 2.6% with one feed and not with the other; earlier news does not help at all.
+- **The forecast is of who speaks, not of how negative the day is**: a linear readout from the composition to the day's mean LLM stance of the content does not hold across the mini-budget (it explains 46% before, and is worse than nothing after), so the composition forecast does not improve a forecast of that series over persistence.
+- **Four of the eight prototypes are near-copies** of the majority camp (the balance constraint).
+- One corpus (`uk_liz_truss`), one language model's embeddings. The sweeps of K and of the belief dimension have one seed.
