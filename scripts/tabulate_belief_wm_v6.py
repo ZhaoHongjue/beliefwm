@@ -33,7 +33,7 @@ def pooled(name: str) -> tuple[dict[str, tuple[float, float]], int]:
         # scores that not every fold reports (a model without a predictor has no gain)
         if key == "tag" or any(key not in row for rows in complete for row in rows):
             continue
-        weighted = key.startswith(("day_kl", "kl_"))
+        weighted = key.startswith(("day_kl", "day_swd", "day_mmd", "kl_"))
         values = [
             np.average(
                 [row[key] for row in rows],

@@ -19,7 +19,7 @@ This repository is a clean rebuild of an earlier research codebase, carried over
 | [`evaluation`](src/beliefwm/evaluation/README.md) | Folds, forecast metrics, the world model's readouts; the world model against the baselines | done |
 | [`news`](src/beliefwm/news/README.md) | News as an action on who shows up: windowed LLM reactions, the volume head, the news gate | done |
 | [`reactions`](src/beliefwm/reactions/README.md) | Beliefs from reactions: reaction tables, the belief map (v5) and its measurements | done |
-| [`v6`](src/beliefwm/v6/README.md) | `BeliefWMv6`: stance prototypes learned from who retweets what, and a predictor of their shares over 3-hour windows | evaluated on uk_liz_truss |
+| [`v6`](src/beliefwm/v6/README.md) | `BeliefWMv6`: stance prototypes learned from who retweets what, and a predictor of their shares over 3-hour windows | evaluated on uk_liz_truss and russophobia |
 
 ## How the pieces fit
 

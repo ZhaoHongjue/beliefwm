@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import logging
 from dataclasses import asdict
@@ -11,23 +12,23 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from beliefwm.v6.data import Corpus, load_corpus
+from beliefwm.v6.data import PERIODS, Corpus, load_corpus
 from beliefwm.v6.evaluate import (
     eta_squared,
     forecast,
     forecast_days,
     kl_rows,
+    mmd_rows,
     mutual_information,
     news_composition,
     news_tilt,
     read,
     ridge_r2,
+    sliced_wasserstein_rows,
     user_table,
 )
 from beliefwm.v6.fit import FitConfig, fit
 from beliefwm.v6.model import V6Config
-
-T0 = 1654041600.0  # 2022-06-01 UTC
 
 
 def topics(corpus: Corpus, count: int, path: Path) -> np.ndarray:
@@ -73,26 +74,159 @@ def pca_model(corpus: Corpus, config: V6Config, cut: int, seed: int):
     _, _, basis = torch.pca_lowrank(slots, q=config.belief_dim, center=False, niter=4)
     with torch.no_grad():
         model.encoder.weight.copy_(basis.T)
-        beliefs = torch.nn.functional.normalize(slots @ basis, dim=1)
-        centers = beliefs[
-            torch.randperm(beliefs.shape[0], generator=generator)[: config.prototypes].to(
-                beliefs.device
-            )
-        ]
-        for _ in range(50):
-            label = (beliefs @ centers.T).argmax(1)
-            centers = torch.nn.functional.normalize(
-                torch.zeros_like(centers).index_add_(0, label, beliefs), dim=1
-            )
-        model.prototypes.copy_(centers)
+        model.prototypes.copy_(kmeans(slots @ basis, config.prototypes, generator))
         model.slow_encoder.load_state_dict(model.encoder.state_dict())
     return model
+
+
+def kmeans(points: torch.Tensor, count: int, generator: torch.Generator) -> torch.Tensor:
+    """``(count, D)`` spherical k-means centres of ``points``."""
+    beliefs = torch.nn.functional.normalize(points, dim=1)
+    chosen = torch.randperm(beliefs.shape[0], generator=generator)[:count]
+    centers = beliefs[chosen.to(beliefs.device)]
+    for _ in range(50):
+        label = (beliefs @ centers.T).argmax(1)
+        centers = torch.nn.functional.normalize(
+            torch.zeros_like(centers).index_add_(0, label, beliefs), dim=1
+        )
+    return centers
+
+
+def v1_model(corpus: Corpus, config: V6Config, cut: int, floor: int, seed: int):
+    """BeliefWMv1 trained on the same windows, shaped as a BeliefWMv6 for the same scores.
+
+    The method is BeliefWMv1's own (a crowd of user beliefs pushed forward by its
+    density predictor; sliced Wasserstein, anti-collapse and user-consistency
+    losses; its training recipe), with a linear encoder (``Linear -> ReLU``) on
+    this corpus' embeddings and a user's posts and retweets of a window as their
+    posts. For the scores it gets prototypes after training: k-means centres of
+    the training user-windows.
+
+    Returns:
+        The BeliefWMv6-shaped model (BeliefWMv1's encoder, k-means prototypes, an
+        untrained composition predictor) and the BeliefWMv1 itself.
+    """
+    from beliefwm.model.batch import TransitionBatch, WindowBatch
+    from beliefwm.model.belief_wm_v1 import BeliefWMv1, LossRandomness
+    from beliefwm.model.config import BeliefWMv1Config
+    from beliefwm.module.encoder import EncoderConfig
+    from beliefwm.train.config import TrainConfig
+    from beliefwm.v6.fit import run_inputs
+    from beliefwm.v6.model import BeliefWMv6, segment_mean
+
+    device = corpus.embeddings.device
+    recipe = TrainConfig(seed=seed)
+    torch.manual_seed(seed)
+    v1 = BeliefWMv1(
+        BeliefWMv1Config(
+            encoder=EncoderConfig(
+                input_dim=config.input_dim, hidden=0, belief_dim=config.belief_dim
+            )
+        )
+    ).to(device)
+    trusted = corpus.window_users() >= floor
+    sources = {
+        stride: np.flatnonzero(trusted[: cut - stride] & trusted[stride:cut])
+        for stride in set(recipe.stride_mix)
+    }
+
+    def windows(starts: np.ndarray) -> WindowBatch:
+        items, slot, slot_window = run_inputs(corpus, starts, 1)
+        return WindowBatch(corpus.embeddings[items].float(), slot, slot_window, starts.size)
+
+    batches = max(1, -(-sources[1].size // recipe.batch_size))
+    optimizer = torch.optim.AdamW(v1.parameters(), lr=recipe.lr, weight_decay=recipe.weight_decay)
+    schedule = torch.optim.lr_scheduler.CosineAnnealingLR(
+        optimizer, recipe.epochs * batches, eta_min=recipe.lr * recipe.min_lr_fraction
+    )
+    rng = np.random.default_rng(seed)
+    randomness = LossRandomness(torch.Generator().manual_seed(seed), np.random.default_rng(seed))
+    for step in range(recipe.epochs * batches):
+        stride = int(rng.choice(recipe.stride_mix))
+        size = min(recipe.batch_size, sources[stride].size)
+        starts = np.sort(rng.choice(sources[stride], size=size, replace=False))
+        terms = v1.loss(
+            TransitionBatch(windows(starts), windows(starts + stride), stride), randomness
+        )
+        optimizer.zero_grad()
+        terms.total.backward()  # type: ignore[no-untyped-call]
+        torch.nn.utils.clip_grad_norm_(v1.parameters(), recipe.grad_clip)
+        optimizer.step()
+        schedule.step()
+        if step % 200 == 0:
+            logging.info("v1 step %d/%d %s", step, recipe.epochs * batches, terms.values())
+    v1.eval()
+
+    model = BeliefWMv6(config).to(device)
+    model.encoder = v1.encoder
+    model.slow_encoder = copy.deepcopy(v1.encoder)
+    count = int(corpus.window_slots[cut])
+    generator = torch.Generator().manual_seed(seed)
+    chosen = torch.randperm(count, generator=generator)[:100_000].sort().values.numpy()
+    rank = np.full(count, -1)
+    rank[chosen] = np.arange(chosen.size)
+    last = int(corpus.window_events[cut])
+    keep = rank[corpus.event_slot[:last]] >= 0
+    with torch.no_grad():
+        items = torch.from_numpy(corpus.event_item[:last][keep]).to(device)
+        slot = torch.from_numpy(rank[corpus.event_slot[:last][keep]]).to(device)
+        slots = segment_mean(v1.encoder(corpus.embeddings[items].float()), slot, chosen.size)
+        model.prototypes.copy_(kmeans(slots, config.prototypes, generator))
+    return model, v1
+
+
+@torch.no_grad()
+def v1_forecasts(v1, model, corpus: Corpus, slot_beliefs: torch.Tensor, floor: int, profile):
+    """BeliefWMv1's own forecasts, read as compositions on the prototypes.
+
+    Returns:
+        ``(T - 1, K)`` the pushed crowd of every window, and ``(days - 1, K)``
+        each whole next day: the last window of a day with ``floor`` users is
+        pushed through the next day, whose windows are weighted by ``profile``.
+        Rows without a source keep NaN.
+    """
+    from beliefwm.module.measure import Measure
+
+    users = corpus.window_users()
+    per_day, total = corpus.per_day, corpus.num_windows
+    generator = torch.Generator().manual_seed(0)
+    weight = torch.as_tensor(profile, device=slot_beliefs.device, dtype=torch.float32)
+
+    def share(crowd: Measure) -> torch.Tensor:
+        soft = torch.nn.functional.softmax(model.scores(crowd.points), dim=1)
+        return (crowd.weights[:, None] * soft).sum(0)
+
+    def crowd(window: int) -> Measure:
+        low, high = corpus.window_slots[window], corpus.window_slots[window + 1]
+        return Measure.uniform(slot_beliefs[low:high].float())
+
+    step = np.full((total - 1, model.config.prototypes), np.nan)
+    for window in np.flatnonzero(users[:-1] >= floor):
+        step[window] = share(v1.step(crowd(int(window)), generator)).double().cpu().numpy()
+    day = np.full((total // per_day - 1, model.config.prototypes), np.nan)
+    for d in range(total // per_day - 1):
+        inside = np.flatnonzero(users[d * per_day : (d + 1) * per_day] >= floor)
+        if inside.size == 0:
+            continue
+        gap = per_day - 1 - int(inside[-1])
+        crowds = v1.rollout(crowd(d * per_day + int(inside[-1])), gap + per_day, generator)
+        shares = torch.stack([share(later) for later in crowds[gap:]])
+        day[d] = (weight[:, None] * shares).sum(0).double().cpu().numpy()
+    return step, day
 
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
     parser = argparse.ArgumentParser()
-    parser.add_argument("--cut", type=int, default=115, help="first test day")
+    parser.add_argument("--dataset", choices=sorted(PERIODS), default="uk_liz_truss")
+    parser.add_argument(
+        "--cut", type=int, default=None, help="first test day (default: 70%% of the days)"
+    )
+    parser.add_argument(
+        "--untimed",
+        action="store_true",
+        help="the person loss also reads retweets without a time, dated by their item",
+    )
     parser.add_argument("--until", type=int, default=None, help="first day after the test block")
     parser.add_argument(
         "--fold", type=int, default=None, help="expanding fold 0..4: sets --cut and --until"
@@ -118,7 +252,10 @@ def main() -> None:
     parser.add_argument("--set-size", type=int, default=16)
     parser.add_argument("--min-items", type=int, default=16)
     parser.add_argument(
-        "--baseline", choices=["", "pca"], default="", help="PCA beliefs + k-means prototypes"
+        "--baseline",
+        choices=["", "pca", "v1"],
+        default="",
+        help="pca: PCA beliefs + k-means prototypes; v1: BeliefWMv1 with a linear encoder",
     )
     parser.add_argument(
         "--news",
@@ -131,18 +268,23 @@ def main() -> None:
     parser.add_argument("--save", type=Path, default=None)
     args = parser.parse_args()
 
+    start, total_days = PERIODS[args.dataset]
     if args.fold is not None:
-        edges = np.linspace(83, 166, 6).round().astype(int)
+        # the first half trains the first model; the second half is five test blocks
+        edges = np.linspace(total_days / 2, total_days, 6).round().astype(int)
         args.cut, args.until = int(edges[args.fold]), int(edges[args.fold + 1])
+    elif args.cut is None:
+        args.cut = round(0.7 * total_days)
     corpus = load_corpus(
-        Path("outputs/reactions/uk_liz_truss"),
-        start=T0,
+        Path("outputs/reactions") / args.dataset,
+        start=start,
         center_before_day=args.cut,
         hours=args.hours,
+        untimed=args.untimed,
         device=args.device,
     )
-    days = corpus.num_windows
     per_day = corpus.per_day
+    days = corpus.num_windows
     cut = args.cut * per_day
     users = corpus.window_users()
     floor = max(30, 200 * args.hours // 24)
@@ -177,7 +319,8 @@ def main() -> None:
         set_size=args.set_size,
         min_items=args.min_items,
     )
-    if args.baseline == "pca":
+    v1 = None
+    if args.baseline:
         settings = FitConfig(
             steps=args.steps,
             person_weight=0.0,
@@ -188,7 +331,10 @@ def main() -> None:
             burn_in=args.burn_in,
         )
         config = V6Config(**(asdict(config) | {"momentum": 0.0}))
-        init = pca_model(corpus, config, cut, args.seed)
+        if args.baseline == "v1":
+            init, v1 = v1_model(corpus, config, cut, floor, args.seed)
+        else:
+            init = pca_model(corpus, config, cut, args.seed)
         model = fit(corpus, cut, config, settings, init=init)
     else:
         model = fit(corpus, cut, config, settings)
@@ -232,7 +378,7 @@ def main() -> None:
     # --- prototypes: stance or topic? item level, hard assignment
     item_proto = model.scores(reading.item_beliefs).argmax(1).cpu().numpy()
     used = np.unique(corpus.event_item)
-    topic = topics(corpus, 30, Path("outputs/v6/topics30.npy"))
+    topic = topics(corpus, 30, Path(f"outputs/v6/topics30_{args.dataset}.npy"))
     scored = used[~np.isnan(corpus.stance[used])]
     out["item_stance_eta2"] = eta_squared(item_proto[scored], corpus.stance[scored])
     out["topic_stance_eta2"] = eta_squared(topic[scored], corpus.stance[scored])
@@ -286,6 +432,11 @@ def main() -> None:
         "reversion": soft(prof[phase[1:]] + rho * dev[:-1]),
         "model": predicted,
     }
+    if v1 is not None:
+        # BeliefWMv1's own predictor; where it has no source window it keeps the last composition
+        volume = users[:cut].reshape(-1, per_day).sum(0) / users[:cut].sum()
+        v1_step, v1_day = v1_forecasts(v1, model, corpus, reading.slot_beliefs, floor, volume)
+        forecasts["v1"] = np.where(np.isnan(v1_step), comp[:-1], v1_step)
     for name, fc in forecasts.items():
         out[f"kl_{name}"] = float(
             np.average(kl_rows(comp[test + 1], fc[test]), weights=weight[test])
@@ -322,12 +473,25 @@ def main() -> None:
         "last_window": last[:-1],
         "model": forecast_days(model, comp, users, floor, volume_profile),
     }
+    if v1 is not None:
+        day_forecasts["v1"] = np.where(np.isnan(v1_day), day_comp[:-1], v1_day)
+    atoms = model.unit_prototypes().detach().double().cpu().numpy()
     for name, fc in day_forecasts.items():
         out[f"day_kl_{name}"] = float(
             np.average(kl_rows(day_comp[dtest + 1], fc[dtest]), weights=dweight[dtest])
         )
         out[f"day_kl_train_{name}"] = float(
             np.average(kl_rows(day_comp[dtrain + 1], fc[dtrain]), weights=dweight[dtrain])
+        )
+        # the same forecasts with distances that know where the prototypes lie
+        out[f"day_swd_{name}"] = float(
+            np.average(
+                sliced_wasserstein_rows(day_comp[dtest + 1], fc[dtest], atoms),
+                weights=dweight[dtest],
+            )
+        )
+        out[f"day_mmd_{name}"] = float(
+            np.average(mmd_rows(day_comp[dtest + 1], fc[dtest], atoms), weights=dweight[dtest])
         )
     # --- the same day-ahead forecast, tilted toward the target day's news (and toward wrong days')
     base_clr = np.log(np.clip(day_forecasts["model"], 1e-9, None))
@@ -339,7 +503,7 @@ def main() -> None:
             model,
             corpus,
             torch.from_numpy(np.load(directory / "emb_Qwen3-Embedding-0.6B.npy")),
-            np.floor((stamp - T0) / 86400).astype(np.int64),
+            np.floor((stamp - start) / 86400).astype(np.int64),
             np.load(copies).astype(np.float64) if copies.exists() else np.ones(stamp.shape[0]),
             num_days,
         )

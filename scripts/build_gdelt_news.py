@@ -1,6 +1,7 @@
 """Turn the GDELT articles of scripts/fetch_gdelt_gkg.py into a news table with title embeddings.
 
-Keeps UK outlets, merges articles with the same title (a wire story printed by
+Keeps UK outlets (every outlet with ``--all-outlets``, for a download that was
+already limited to chosen outlets), merges articles with the same title (a wire story printed by
 many local papers: the first time is kept and the copies are counted), and
 embeds the titles with the language model of the items (same recipe).
 
@@ -33,8 +34,10 @@ _WORDS = re.compile(r"[^a-z0-9]+")
 
 
 def main() -> None:
-    source, out = Path(sys.argv[1]), Path(sys.argv[2])
-    device = sys.argv[3] if len(sys.argv) > 3 else "cuda"
+    every = "--all-outlets" in sys.argv
+    places = [value for value in sys.argv[1:] if value != "--all-outlets"]
+    source, out = Path(places[0]), Path(places[1])
+    device = places[2] if len(places) > 2 else "cuda"
     first: dict[str, dict[str, object]] = {}
     total = kept = 0
     for path in sorted(source.glob("*.jsonl")):
@@ -42,7 +45,8 @@ def main() -> None:
             row = json.loads(line)
             total += 1
             domain = row["domain"]
-            if not (domain.endswith(".uk") or domain in UK) or len(row["title"]) < 15:
+            local = every or domain.endswith(".uk") or domain in UK
+            if not local or len(row["title"]) < 15:
                 continue
             kept += 1
             key = _WORDS.sub(" ", row["title"].lower()).strip()
@@ -52,7 +56,7 @@ def main() -> None:
             else:
                 first[key] = row | {"copies": 1, "tones": [row["tone"]]}
     rows = sorted(first.values(), key=lambda row: str(row["time"]))
-    print(f"{total} articles, {kept} from UK outlets, {len(rows)} distinct titles")
+    print(f"{total} articles, {kept} from the kept outlets, {len(rows)} distinct titles")
     stamp = np.array(
         [
             datetime.strptime(str(row["time"]), "%Y%m%d%H%M%S").replace(tzinfo=UTC).timestamp()

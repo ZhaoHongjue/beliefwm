@@ -10,13 +10,14 @@
 cd "$(dirname "$0")/.." || exit 1
 mkdir -p outputs/v6/logs
 name=$1; seeds=$2; shift 2; gpu=0
+gpus=${GPUS:-4}
 for seed in $seeds; do
   for fold in 0 1 2 3 4; do
     tag=${name}_f${fold}_s${seed}
     CUDA_VISIBLE_DEVICES=$gpu uv run python scripts/run_belief_wm_v6.py --tag "$tag" \
       --fold "$fold" --seed "$seed" "$@" 2> "outputs/v6/logs/$tag.err" \
       | tail -n 1 > "outputs/v6/logs/$tag.json" &
-    gpu=$(( (gpu + 1) % 4 )); [ $gpu -eq 0 ] && wait
+    gpu=$(( (gpu + 1) % gpus )); [ $gpu -eq 0 ] && wait
   done
 done
 wait
