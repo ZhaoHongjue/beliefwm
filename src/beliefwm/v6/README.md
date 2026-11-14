@@ -38,7 +38,11 @@ Three things are learned: the usual composition, how much of a deviation survive
 uv run python scripts/run_belief_wm_v6.py --save outputs/v6/final     # train on days < 115, save model and scores
 uv run python scripts/report_belief_wm_v6.py outputs/v6/final        # figures + report.html in outputs/v6/final/report
 uv run python scripts/run_belief_wm_v6.py --fold 0 --seed 0          # one of the five expanding folds
+uv run python scripts/run_belief_wm_v6.py --dataset russophobia --untimed --fold 0   # the other corpus
+uv run python scripts/run_belief_wm_v6.py --baseline v1 --fold 0     # BeliefWMv1 on the same windows
 ```
+
+`--untimed` also gives the person loss the retweets that have no time of their own, dated by the window of the retweeted item (most retweets of `russophobia`).
 
 One model trains in about four minutes on one RTX 2080 Ti.
 
@@ -141,10 +145,56 @@ The 3-hour tests above ask too much of the news' timing. A coarser test: tilt th
 
 On the daily level the only other relation of the GDELT news to the tweets that stands against wrong-day placebos is the number of articles naming Liz Truss with the number of tweets on the same day (r = 0.22 for the changes); news tone does not go with the stance of the tweets, and yesterday's news goes with nothing today. So on this corpus the news says how busy a day is, not who speaks.
 
+## Results on `russophobia` (2026-11-14)
+
+Same model, same settings, same protocol: 240 days from 2022-04-29, five expanding folds, three seeds. The corpus is about ten times thinner (about 500 active users a day) and most of its retweets have no time, hence `--untimed`.
+
+| | stance R² seen | unseen | NMI with topics | same half (chance) |
+|---|---|---|---|---|
+| BeliefWMv6 | 0.541 | 0.366 | 0.179 | 0.70 (0.15) |
+| PCA of the text embeddings | 0.203 | 0.133 | 0.395 | 0.50 (0.25) |
+| without the person loss | 0.086 | 0.039 | | |
+| timed retweets only | 0.368 | 0.146 | | |
+
+Without the Sinkhorn balance the prototypes collapse, as on `uk_liz_truss`. The prototypes of the final model split the pro-Russian side (Zakharova, denazification, Russian place names) from the pro-Ukrainian side (genocide of Ukrainians, stand with Ukraine, NAFO), with the Ethiopia / Eritrea accounts on a prototype of their own (`outputs/v6/final_russophobia/report`).
+
+Day-ahead KL 0.0440 ± 0.0028: 29% below persistence, 4% below the daily reversion, 28% below the training mean. The three parts of the predictor each count as on the other corpus: constant gain 0.0467, no carried state 0.0489, daily windows 0.0515. The margin over the daily reversion is small here; with 500 users a day the windows are noisy.
+
+News, on the day level (as in the section above; change of the day-ahead KL, negative is better):
+
+| Feed | fold 1 | fold 2 | fold 3 | fold 4 | fold 5 | pooled | wrong days, pooled |
+|---|---|---|---|---|---|---|---|
+| GDELT titles on Russia / Ukraine (70,058) | −1.2% | −1.9% | −1.3% | −1.4% | −0.5% | −1.2% | +0.1% |
+| the corpus' own feed (10,659) | −1.7% | +2.7% | +1.7% | −0.1% | +0.4% | +0.4% | +0.0% |
+
+The GDELT tilt helps in every fold and beats nearly every wrong-day shift in the three middle folds, so the same small same-day relation as on `uk_liz_truss` is there, again only with the larger feed, and again too small (1.2%) to be a part of the model.
+
+## BeliefWMv1 on the same data (`--baseline v1`)
+
+BeliefWMv1 with its own losses and recipe (sliced Wasserstein prediction, RDMReg, user consistency; 60 epochs), given the same frozen embeddings, a linear encoder (with v1's non-negative output) and the same 3-hour windows. v1 has no prototypes; eight are fitted by k-means on its training beliefs so that the same scores apply. Five folds, three seeds.
+
+| | stance R² seen | unseen | NMI with topics | stance inside topics |
+|---|---|---|---|---|
+| `uk_liz_truss`: v6 | 0.658 | 0.408 | 0.053 | 0.079 |
+| `uk_liz_truss`: v1 | 0.288 | 0.218 | 0.338 | 0.011 |
+| `russophobia`: v6 | 0.541 | 0.366 | 0.179 | 0.057 |
+| `russophobia`: v1 | 0.209 | 0.150 | 0.329 | 0.009 |
+
+v1's prototypes are topics, close to the PCA baseline. Read from v1's 16 belief coordinates instead of the prototypes, the user stance R² is 0.43 / 0.39 (`uk_liz_truss`) and 0.37 / 0.24 (`russophobia`): its space holds some stance, but not in a form that can be named.
+
+Day-ahead KL on v1's prototypes (another space than v6's, so compare each row with its baselines):
+
+| | v1's own predictor | persistence | daily reversion | v6 predictor on v1's beliefs |
+|---|---|---|---|---|
+| `uk_liz_truss` | 0.0558 | 0.0419 | 0.0378 | 0.0337 |
+| `russophobia` | 0.0518 | 0.0559 | 0.0424 | 0.0422 |
+
+v1's predictor, which pushes the crowd of users forward, is worse than repeating today on `uk_liz_truss` and worse than the daily reversion on both. The v6 predictor on the same representation beats every baseline on `uk_liz_truss` and ties the daily reversion on `russophobia`.
+
 ## Limits
 
 - **The dynamics are simple**: one decay rate and a filter. Every richer structure tried above failed out of sample. The model forecasts how a shock fades, not which shock comes.
-- **Nothing conditions the dynamics inside the model.** The news of the target day improves the day-ahead forecast by 2.6% with one feed and not with the other; earlier news does not help at all.
+- **Nothing conditions the dynamics inside the model.** The news of the target day improves the day-ahead forecast by 2.6% (`uk_liz_truss`) and 1.2% (`russophobia`) with the GDELT feeds and not with the smaller ones; earlier news does not help at all.
 - **The forecast is of who speaks, not of how negative the day is**: a linear readout from the composition to the day's mean LLM stance of the content does not hold across the mini-budget (it explains 46% before, and is worse than nothing after), so the composition forecast does not improve a forecast of that series over persistence.
 - **Four of the eight prototypes are near-copies** of the majority camp (the balance constraint).
-- One corpus (`uk_liz_truss`), one language model's embeddings. The sweeps of K and of the belief dimension have one seed.
+- Two corpora, one language model's embeddings. The sweeps of K and of the belief dimension have one seed.

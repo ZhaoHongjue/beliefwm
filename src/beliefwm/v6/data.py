@@ -18,9 +18,14 @@ from numpy.typing import NDArray
 from torch import Tensor
 from torch.nn import functional
 
-from beliefwm.reactions.tables import POST, RETWEET, ReactionTables
+from beliefwm.reactions.tables import POST, RETWEET, RETWEET_UNTIMED, ReactionTables
 
 HOUR = 3600.0
+# Per corpus: epoch seconds of day 0 (a UTC midnight) and the number of days read.
+PERIODS: dict[str, tuple[float, int]] = {
+    "uk_liz_truss": (1654041600.0, 166),  # from 2022-06-01
+    "russophobia": (1651190400.0, 240),  # from 2022-04-29, when the daily volume becomes steady
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -106,6 +111,7 @@ def load_corpus(
     center_before_day: int,
     hours: int = 24,
     language: str = "en",
+    untimed: bool = False,
     device: str = "cpu",
 ) -> Corpus:
     """Read a corpus' reaction tables, embeddings and stance scores.
@@ -118,6 +124,10 @@ def load_corpus(
             centre (the first training block: no later item leaks into it).
         hours: Length of a window; must divide 24.
         language: Items of other languages are dropped; '' keeps all.
+        untimed: Whether the person loss also reads the retweets that have no
+            time. Such a retweet is dated by the window its item was posted in:
+            a training period then reads only items it has seen, though a few
+            of those retweets were made after it.
         device: Where the embeddings go.
     """
     tables = ReactionTables.load(directory / "tables")
@@ -157,6 +167,13 @@ def load_corpus(
     event_slot = np.cumsum(first) - 1
     slot_user, slot_window = user[first], day[first]
     retweet = kind == RETWEET
+    retweet_user, retweet_item, retweet_window = user[retweet], item[retweet], day[retweet]
+    if untimed:
+        loose = (tables.event_kind == RETWEET_UNTIMED) & in_language[tables.event_item]
+        loose_item = tables.event_item[loose]
+        retweet_user = np.concatenate([retweet_user, tables.event_user[loose]])
+        retweet_item = np.concatenate([retweet_item, loose_item])
+        retweet_window = np.concatenate([retweet_window, item_window[loose_item]])
     return Corpus(
         embeddings=prepared,
         center=center,
@@ -173,7 +190,7 @@ def load_corpus(
         start=start,
         hours=hours,
         texts=tables.texts,
-        retweet_user=user[retweet],
-        retweet_item=item[retweet],
-        retweet_window=day[retweet],
+        retweet_user=retweet_user,
+        retweet_item=retweet_item,
+        retweet_window=retweet_window,
     )

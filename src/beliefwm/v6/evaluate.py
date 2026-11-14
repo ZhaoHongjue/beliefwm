@@ -130,6 +130,48 @@ def kl_rows(goal: Array, predicted: Array) -> Array:
     return out
 
 
+def sliced_wasserstein_rows(
+    goal: Array, predicted: Array, atoms: Array, *, directions: int = 256, seed: int = 0
+) -> Array:
+    """``(B,)`` sliced Wasserstein-1 distance of two compositions placed on the prototypes.
+
+    A composition is a distribution with mass ``share[k]`` at ``atoms[k]``. On
+    a line the Wasserstein-1 distance of two such distributions is the area
+    between their cumulative shares, which is exact; it is averaged over
+    random directions. Unlike the KL divergence it counts mass moved between
+    two prototypes that lie close as a small error.
+
+    Args:
+        goal: ``(B, K)`` compositions that came.
+        predicted: ``(B, K)`` forecasts.
+        atoms: ``(K, D)`` where the prototypes lie.
+        directions: Random directions.
+        seed: Seed of the directions.
+    """
+    lines = np.random.default_rng(seed).normal(size=(directions, atoms.shape[1]))
+    lines /= np.linalg.norm(lines, axis=1, keepdims=True)
+    position = lines @ atoms.T
+    order = np.argsort(position, axis=1)
+    gaps = np.diff(np.take_along_axis(position, order, axis=1), axis=1)
+    surplus = np.cumsum((goal - predicted)[:, order], axis=2)[:, :, :-1]
+    out: Array = (np.abs(surplus) * gaps[None]).sum(axis=2).mean(axis=1)
+    return out
+
+
+def mmd_rows(goal: Array, predicted: Array, atoms: Array) -> Array:
+    """``(B,)`` maximum mean discrepancy of two compositions placed on the prototypes.
+
+    Gaussian kernel whose width is the median distance between two prototypes;
+    exact, since both distributions sit on the same ``K`` points.
+    """
+    distance = np.linalg.norm(atoms[:, None] - atoms[None], axis=2)
+    width = np.median(distance[np.triu_indices(atoms.shape[0], 1)])
+    kernel = np.exp(-(distance**2) / (2 * width**2))
+    gap = goal - predicted
+    out: Array = np.sqrt(np.clip(np.einsum("bk,kl,bl->b", gap, kernel, gap), 0.0, None))
+    return out
+
+
 @torch.no_grad()
 def states(
     model: BeliefWMv6, composition: Array, users: NDArray[np.int64], min_users: int

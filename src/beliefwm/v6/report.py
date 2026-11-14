@@ -30,24 +30,81 @@ AGAINST, NEUTRAL, FOR = "#eb6834", "#d9d8d2", "#2a78d6"
 STANCE_MAP = LinearSegmentedColormap.from_list("stance", [AGAINST, NEUTRAL, FOR])
 SERIES = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#008300", "#6250d6", "#e34948"]
 
-# Hashtags that name a camp. A user belongs to a camp when they used one of its tags.
-CAMPS: dict[str, tuple[str, ...]] = {
-    "for Truss": ("lizforleader", "liz4leader", "intrusswetrust", "trussforpm", "liz4pm"),
-    "for Sunak": ("ready4rishi", "readyforrishi", "rishi4pm"),
-    "for Johnson": ("bringbackboris", "borisorbust", "backboris"),
-    "Tories out": ("gtto", "toriesout", "generalelectionnow", "trussout", "torychaos"),
-    "strikes / left": ("enoughisenough", "generalstrike", "dontpay"),
-    "rejoin EU": ("rejoineu", "fbpe", "brexitreality", "torybrexitdisaster"),
-    "Scottish independence": ("indyref2", "scottishindependence", "yesscot", "youyesyet"),
+
+@dataclass(frozen=True, slots=True)
+class Landmarks:
+    """What is known about a corpus from outside the model, to read a report against.
+
+    Attributes:
+        camps: Hashtags that name a camp. A user belongs to a camp when they
+            used one of its tags.
+        events: Dated events (``YYYY-MM-DD``, label) drawn on the time series.
+    """
+
+    camps: dict[str, tuple[str, ...]]
+    events: tuple[tuple[str, str], ...]
+
+
+LANDMARKS: dict[str, Landmarks] = {
+    "uk_liz_truss": Landmarks(
+        camps={
+            "for Truss": ("lizforleader", "liz4leader", "intrusswetrust", "trussforpm", "liz4pm"),
+            "for Sunak": ("ready4rishi", "readyforrishi", "rishi4pm"),
+            "for Johnson": ("bringbackboris", "borisorbust", "backboris"),
+            "Tories out": ("gtto", "toriesout", "generalelectionnow", "trussout", "torychaos"),
+            "strikes / left": ("enoughisenough", "generalstrike", "dontpay"),
+            "rejoin EU": ("rejoineu", "fbpe", "brexitreality", "torybrexitdisaster"),
+            "Scottish independence": ("indyref2", "scottishindependence", "yesscot", "youyesyet"),
+        },
+        events=(
+            ("2022-07-07", "Johnson resigns"),
+            ("2022-09-05", "Truss wins"),
+            ("2022-09-08", "Queen dies"),
+            ("2022-09-23", "mini-budget"),
+            ("2022-10-14", "Kwarteng sacked"),
+            ("2022-10-20", "Truss resigns"),
+        ),
+    ),
+    "russophobia": Landmarks(
+        camps={
+            "with Ukraine": (
+                "standwithukraine",
+                "armukrainenow",
+                "slavaukraini",
+                "stoprussia",
+                "nafo",
+                "nafofellas",
+            ),
+            "Russia as a terrorist state": (
+                "russiaisaterroriststate",
+                "russianwarcrimes",
+                "genocideofukrainians",
+                "ruscism",
+                "putinwarcriminal",
+            ),
+            "visa ban for Russians": ("visaban", "visabanforrussians"),
+            "Ukrainian place names": ("kyiv", "kharkiv", "luhansk", "mykolaiv", "donbas"),
+            "Russian place names": ("kiev", "kharkov", "lugansk", "nikolaev", "donbass"),
+            "denazification": (
+                "denazification",
+                "denazifyukraine",
+                "naziukraine",
+                "ukrainianneonazis",
+                "zelenskywarcriminal",
+            ),
+            "The Duran": ("theduran", "alexchristoforou", "alexandermercouris"),
+            "Ethiopia / Eritrea": ("ethiopia", "eritrea", "tigray", "nomore", "tplf"),
+        },
+        events=(
+            ("2022-05-09", "Victory Day"),
+            ("2022-05-20", "Azovstal falls"),
+            ("2022-08-11", "visa-ban debate"),
+            ("2022-09-21", "mobilisation"),
+            ("2022-09-30", "annexations"),
+            ("2022-11-11", "Kherson retaken"),
+        ),
+    ),
 }
-EVENTS: tuple[tuple[str, str], ...] = (
-    ("2022-07-07", "Johnson resigns"),
-    ("2022-09-05", "Truss wins"),
-    ("2022-09-08", "Queen dies"),
-    ("2022-09-23", "mini-budget"),
-    ("2022-10-14", "Kwarteng sacked"),
-    ("2022-10-20", "Truss resigns"),
-)
 _TAG = re.compile(r"#(\w+)")
 
 
@@ -63,6 +120,7 @@ class Portrait:
         user_belief: ``(U, D)`` their unit mean beliefs.
         user_stance: ``(U,)`` their mean LLM stance (NaN when unscored).
         user_prototype: ``(U,)`` their prototype.
+        camps: Names of the hashtag camps.
         camp_lift: ``(camps, K)`` how much more of a camp sits on a prototype than of all users.
         camp_size: Users of each camp.
         tweets: The most telling tweets of each prototype.
@@ -76,6 +134,7 @@ class Portrait:
     user_belief: Array
     user_stance: Array
     user_prototype: NDArray[np.int64]
+    camps: tuple[str, ...]
     camp_lift: Array
     camp_size: NDArray[np.int64]
     tweets: list[list[str]]
@@ -83,12 +142,17 @@ class Portrait:
 
 
 def portrait(
-    model: BeliefWMv6, corpus: Corpus, reading: Reading, *, min_retweets: int = 16
+    model: BeliefWMv6,
+    corpus: Corpus,
+    reading: Reading,
+    camps: dict[str, tuple[str, ...]],
+    *,
+    min_retweets: int = 16,
 ) -> Portrait:
     """Place users, read the prototypes' stances, camps, tweets and hashtags."""
     count = model.config.prototypes
     item_tags: dict[int, frozenset[str]] = {}
-    camp_tags = {tag: index for index, tags in enumerate(CAMPS.values()) for tag in tags}
+    camp_tags = {tag: index for index, tags in enumerate(camps.values()) for tag in tags}
     retweets = np.bincount(corpus.retweet_user, minlength=corpus.num_users)
     users = np.flatnonzero(retweets >= min_retweets)
     slot_of = np.full(corpus.num_users, -1)
@@ -134,7 +198,7 @@ def portrait(
     order = np.argsort(stance)
 
     # camps
-    in_camp = np.zeros((len(CAMPS), users.size), dtype=np.bool_)
+    in_camp = np.zeros((len(camps), users.size), dtype=np.bool_)
     user_tags: list[set[str]] = [set() for _ in range(users.size)]
     for user, item in zip(event_user, corpus.event_item, strict=True):
         slot = slot_of[user]
@@ -192,6 +256,7 @@ def portrait(
         user_belief=belief,
         user_stance=user_stance,
         user_prototype=user_prototype,
+        camps=tuple(camps),
         camp_lift=lift,
         camp_size=in_camp.sum(1),
         tweets=tweets,
@@ -313,7 +378,7 @@ def figure_prototypes(picture: Portrait, path: Path) -> None:
 def figure_camps(picture: Portrait, path: Path) -> None:
     """Where each hashtag camp sits: its share of every prototype over all users' share."""
     lift = picture.camp_lift[:, picture.order]
-    figure, axis = plt.subplots(figsize=(8.4, 0.5 * len(CAMPS) + 1.3), facecolor=SURFACE)
+    figure, axis = plt.subplots(figsize=(8.4, 0.5 * len(picture.camps) + 1.3), facecolor=SURFACE)
     cmap = LinearSegmentedColormap.from_list("lift", [SURFACE, "#86b6ef", "#0d366b"])
     image = axis.imshow(np.log2(np.clip(lift, 0.25, 8)), cmap=cmap, vmin=-1, vmax=3, aspect="auto")
     axis.set_xticks(
@@ -323,8 +388,11 @@ def figure_camps(picture: Portrait, path: Path) -> None:
         color=MUTED,
     )
     axis.set_yticks(
-        range(len(CAMPS)),
-        [f"{name}  (n={size})" for name, size in zip(CAMPS, picture.camp_size, strict=True)],
+        range(len(picture.camps)),
+        [
+            f"{name}  (n={size})"
+            for name, size in zip(picture.camps, picture.camp_size, strict=True)
+        ],
         fontsize=9,
         color=INK,
     )
@@ -364,7 +432,12 @@ def daily(corpus: Corpus, composition: Array) -> tuple[Array, Array]:
 
 
 def figure_series(
-    corpus: Corpus, picture: Portrait, composition: Array, cut_day: int, path: Path
+    corpus: Corpus,
+    picture: Portrait,
+    composition: Array,
+    cut_day: int,
+    events: tuple[tuple[str, str], ...],
+    path: Path,
 ) -> None:
     """The daily composition over time, prototypes stacked from against to for."""
     day_comp, day_users = daily(corpus, composition)
@@ -408,7 +481,7 @@ def figure_series(
     )
     axes[1].fill_between(dates, 0, day_users, color=MUTED, linewidth=0)
     axes[1].set_ylabel("active users", color=MUTED, fontsize=9)
-    for date, label in EVENTS:
+    for date, label in events:
         moment = datetime.fromisoformat(date).replace(tzinfo=UTC)
         for axis in axes:
             axis.axvline(moment, color=INK, linewidth=0.7, linestyle=(0, (2, 2)))
@@ -568,17 +641,20 @@ def write_report(
     *,
     cut_day: int,
     min_users: int,
+    landmarks: Landmarks,
     title: str,
     notes: str = "",
 ) -> Portrait:
     """Write the figures and ``report.html`` of a trained model into ``out``."""
     out.mkdir(parents=True, exist_ok=True)
     reading = read(model, corpus)
-    picture = portrait(model, corpus, reading)
+    picture = portrait(model, corpus, reading, landmarks.camps)
     figure_map(model, picture, out / "map.png")
     figure_prototypes(picture, out / "prototypes.png")
     figure_camps(picture, out / "camps.png")
-    figure_series(corpus, picture, reading.composition, cut_day, out / "series.png")
+    figure_series(
+        corpus, picture, reading.composition, cut_day, landmarks.events, out / "series.png"
+    )
     figure_forecast(
         model, corpus, picture, reading.composition, cut_day, min_users, out / "forecast.png"
     )

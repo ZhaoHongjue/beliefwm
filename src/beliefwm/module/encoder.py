@@ -24,7 +24,7 @@ class EncoderConfig:
 
     Attributes:
         input_dim: Width of the frozen sentence embeddings (384 for MiniLM).
-        hidden: Width of the hidden layer.
+        hidden: Width of the hidden layer; 0 leaves it out (``Linear -> ReLU``).
         belief_dim: Dimensions of the belief vector (16 on texasgun, 24 on ruwar).
     """
 
@@ -39,7 +39,9 @@ class BeliefEncoder(nn.Module):
     The hidden layer is batch-normalised, as in LeJEPA's projector; with a ReLU
     output this matters doubly, because a dimension whose input goes negative on
     every post dies with no gradient to revive it. For the same reason the output
-    bias starts at 0.1, so every dimension begins alive.
+    bias starts at 0.1, so every dimension begins alive. Without a hidden layer
+    the encoder is ``Linear -> ReLU``, a linear map of the embedding that can
+    still be exactly zero.
     """
 
     def __init__(self, config: EncoderConfig) -> None:
@@ -47,13 +49,17 @@ class BeliefEncoder(nn.Module):
         self.config = config
         # Built before the first layer so that, under the same seed, the weights
         # are initialised exactly as in the original implementation.
-        output = nn.Linear(config.hidden, config.belief_dim)
+        output = nn.Linear(config.hidden or config.input_dim, config.belief_dim)
         nn.init.constant_(output.bias, 0.1)
-        self.net = nn.Sequential(
-            nn.Linear(config.input_dim, config.hidden),
-            nn.BatchNorm1d(config.hidden),
-            nn.GELU(),
-            output,
+        self.net = (
+            nn.Sequential(output)
+            if not config.hidden
+            else nn.Sequential(
+                nn.Linear(config.input_dim, config.hidden),
+                nn.BatchNorm1d(config.hidden),
+                nn.GELU(),
+                output,
+            )
         )
 
     def forward(self, embeddings: Tensor) -> Tensor:
