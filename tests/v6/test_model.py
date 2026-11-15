@@ -135,3 +135,16 @@ def test_swapped_person_loss_is_symmetric_and_trains_the_encoder() -> None:
     assert torch.allclose(loss, model.person_loss(second, first), atol=1e-6)
     loss.backward()  # type: ignore[no-untyped-call]
     assert all(p.grad is not None for p in model.encoder.parameters())
+
+
+def test_soft_balance_lets_prototypes_differ_in_size() -> None:
+    from beliefwm.reactions.belief_map import balanced_assignment
+
+    torch.manual_seed(0)
+    scores = torch.randn(64, 4)
+    scores[:, 0] += 3.0
+    hard = balanced_assignment(scores, 0.5).sum(0)
+    soft = balanced_assignment(scores, 0.5, strength=0.5)
+    assert torch.allclose(soft.sum(1), torch.ones(64), atol=1e-4)
+    assert torch.allclose(hard, torch.full((4,), 16.0), atol=1.5)
+    assert soft.sum(0)[0] > hard[0] + 4

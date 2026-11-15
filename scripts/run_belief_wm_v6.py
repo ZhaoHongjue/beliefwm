@@ -248,6 +248,17 @@ def main() -> None:
     parser.add_argument("--run-length", type=int, default=24)
     parser.add_argument("--burn-in", type=int, default=8)
     parser.add_argument("--encoder-dynamics", action="store_true")
+    parser.add_argument(
+        "--ordered-halves",
+        action="store_true",
+        help="person loss: the earlier half of a user's retweets against the later half",
+    )
+    parser.add_argument(
+        "--balance-strength",
+        type=float,
+        default=1.0,
+        help="1: every prototype the same mass (Sinkhorn); below 1 a soft constraint",
+    )
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--steps", type=int, default=6000)
@@ -314,6 +325,7 @@ def main() -> None:
         temperature=args.temperature,
         hidden=args.hidden,
         balance=not args.no_balance,
+        balance_strength=args.balance_strength,
         momentum=0.0 if args.swav else args.momentum,
         swapped=args.swav,
         gain=args.gain,
@@ -323,6 +335,7 @@ def main() -> None:
         person_weight=args.person_weight,
         dynamics_weight=args.dynamics_weight,
         encoder_dynamics=args.encoder_dynamics,
+        ordered_halves=args.ordered_halves,
         min_users=floor,
         horizons=args.horizons,
         runs=args.runs,
@@ -394,6 +407,29 @@ def main() -> None:
     freq = torch.bincount(pa, minlength=args.prototypes).float() / pa.shape[0]
     out["half_agree_chance"] = float((freq**2).sum())
     out["user_effective_protos"] = float(torch.exp(-(freq[freq > 0] * freq[freq > 0].log()).sum()))
+    out["proto_largest_share"] = float(freq.max())
+    alike = model.unit_prototypes() @ model.unit_prototypes().T
+    out["proto_pairs_alike"] = int((torch.triu(alike, diagonal=1) > 0.9).sum())
+    # are the items one user retweets closer than those of two users, on seen and unseen days?
+    unit = torch.nn.functional.normalize(reading.item_beliefs.float(), dim=1)
+    draws = np.random.default_rng(321)
+    for name, period in (("pre", (0, cut)), ("post", (cut, end))):
+        inside = (corpus.retweet_window >= period[0]) & (corpus.retweet_window < period[1])
+        order = np.argsort(corpus.retweet_user[inside], kind="stable")
+        who, what = corpus.retweet_user[inside][order], corpus.retweet_item[inside][order]
+        first = np.searchsorted(who, who)
+        size = np.searchsorted(who, who, side="right") - first
+        picked = draws.choice(np.flatnonzero(size >= 2), 200_000)
+        mate = (
+            first[picked]
+            + (picked - first[picked] + draws.integers(1, size[picked])) % size[picked]
+        )
+        other = draws.integers(0, who.size, picked.size)
+
+        mine = unit[torch.from_numpy(what[picked]).to(unit.device)]
+        same = (mine * unit[torch.from_numpy(what[mate]).to(unit.device)]).sum(1).mean()
+        apart = (mine * unit[torch.from_numpy(what[other]).to(unit.device)]).sum(1).mean()
+        out[f"same_user_gap_{name}"] = float(same - apart)
 
     # --- prototypes: stance or topic? item level, hard assignment
     item_proto = model.scores(reading.item_beliefs).argmax(1).cpu().numpy()

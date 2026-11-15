@@ -297,6 +297,33 @@ Five folds, three seeds:
 
 (`russophobia` has too few timed retweets for the test.) About one user in twenty moves beyond noise, by little. The crowd's composition changes mostly by who speaks, which is why the dynamics are a filter on the crowd and why a person loss on time-ordered halves would have no drift to learn. This agrees with the person-level work on `incas2` (`src/beliefwm/userwm`, `src/beliefwm/personwm`): no learned person-level predictor beat "the user stays where they were" on unseen periods.
 
+## The person loss: slow encoder, SwAV, time-ordered halves, soft balance (2026-11-15)
+
+The person loss is SwAV's with one addition. Like SwAV it predicts the Sinkhorn-balanced prototype assignment of one view from the other, and the training loop swaps the two halves every step; unlike SwAV the target half is read by a slow copy of the encoder. `--momentum 0` drops the slow encoder, `--swav` is SwAV itself (both directions in one step, no slow encoder anywhere). Five folds, three seeds:
+
+| | `uk_liz_truss`: default | no slow encoder | SwAV | `russophobia`: default | no slow encoder | SwAV | `ruwar` from April: default | no slow encoder | SwAV |
+|---|---|---|---|---|---|---|---|---|---|
+| user stance R², unseen period, prototype shares | 0.408 | 0.385 | 0.385 | 0.366 | 0.379 | 0.365 | 0.248 | 0.282 | 0.264 |
+| the same from the belief | 0.521 | 0.510 | 0.509 | 0.384 | 0.385 | 0.372 | 0.393 | 0.405 | 0.385 |
+| day-ahead KL vs daily reversion (runs won of 15) | +15% (12) | +13% (11) | +12% (11) | +4% (11) | +4% (11) | +4% (11) | +6% (10) | +5% (9) | +1% (8) |
+| seed spread of the day-ahead KL | 0.0002 | 0.0007 | 0.0007 | 0.0028 | 0.0023 | 0.0021 | 0.0001 | 0.0003 | 0.0006 |
+
+**The slow encoder does not change the representation** (differences within 0.03, in both directions) **and steadies the forecast a little**: the compositions the predictor reads are smoother. It stays the default; SwAV and no slow encoder cannot be told apart.
+
+Two changes of the person loss were tried on the default model and are not adopted (the options stay):
+
+| | `uk_liz_truss`: default | time-ordered halves | `russophobia`: default | time-ordered | `ruwar` from April: default | time-ordered |
+|---|---|---|---|---|---|---|
+| user stance R², unseen period, prototype shares | 0.408 | 0.381 | 0.366 | 0.345 | 0.248 | 0.247 |
+| the same from the belief | 0.521 | 0.492 | 0.384 | 0.348 | 0.393 | 0.383 |
+| NMI of prototypes with topics | 0.053 | 0.044 | 0.179 | 0.149 | 0.128 | 0.118 |
+| same-user minus other-user cosine of retweeted items, unseen period | 0.062 | 0.061 | 0.208 | 0.192 | 0.166 | 0.162 |
+| day-ahead KL vs daily reversion | +15% | +13% | +4% | +4% | +6% | +9% |
+
+- **Time-ordered halves** (`--ordered-halves`: the earlier half of a user's retweets against the later half, so that the two halves share a stance but not a topic; three seeds). The prototypes do carry less topic, but the stance readout is no better and on two corpora worse, and the separation of users on unseen days does not move. The topic a random split lets through is not posing as stance; it carries stance (each camp has its subjects).
+- **A soft balance** (`--balance-strength`: unbalanced transport, so that prototypes may differ in size; 1 is Sinkhorn; one seed, five folds). Stance R² from the prototype shares, unseen period, on `uk_liz_truss`: 0.409 (1), 0.382 (0.9), 0.343 (0.7), 0.462 (0.5); on `ruwar`: 0.254, 0.215, 0.216, 0.248. At 0.5 one prototype holds 65% of the `uk_liz_truss` users (2.8 effective prototypes instead of 6.7) and the forecast is no better; nothing holds on both corpora.
+- No two prototypes are closer than cosine 0.9 in any run: the "near-copies" of the Limits are alike in content, not in position.
+
 ## BeliefWMv1 on the same data (`--baseline v1`)
 
 BeliefWMv1 with its own losses and recipe (sliced Wasserstein prediction, RDMReg, user consistency; 60 epochs), given the same frozen embeddings, a linear encoder (with v1's non-negative output) and the same 3-hour windows. v1 has no prototypes; eight are fitted by k-means on its training beliefs so that the same scores apply. Five folds, three seeds.

@@ -27,6 +27,7 @@ class EndorsementSampler:
         num_users: int,
         min_items: int = 6,
         seed: int = 0,
+        event_time: NDArray[np.int64] | NDArray[np.float64] | None = None,
     ) -> None:
         """Index the events by user.
 
@@ -36,13 +37,20 @@ class EndorsementSampler:
             num_users: Number of users.
             min_items: Users with fewer endorsements are never drawn.
             seed: Seed of the shuffles and draws.
+            event_time: When given, a user's items are not shuffled but kept in
+                this order: the context pool is the earlier half of a user's
+                endorsements and the target pool the later half.
 
         Raises:
             ValueError: If no user has ``min_items`` endorsements, or ``min_items < 2``.
         """
         if min_items < 2:
             raise ValueError("a user needs two items to have a context and a target")
-        order = np.argsort(event_user, kind="stable")
+        self._ordered = event_time is not None
+        if event_time is None:
+            order = np.argsort(event_user, kind="stable")
+        else:
+            order = np.lexsort((event_time, event_user))
         self._user = event_user[order]
         self._items = event_item[order]
         self._start = np.searchsorted(self._user, np.arange(num_users + 1))
@@ -58,7 +66,7 @@ class EndorsementSampler:
         self, batch_users: int, set_size: int
     ) -> tuple[NDArray[np.int64], NDArray[np.int64]]:
         """Item ids of the context and of the target, ``(B, set_size)`` each."""
-        if self._calls % RESHUFFLE_EVERY == 0:
+        if not self._ordered and self._calls % RESHUFFLE_EVERY == 0:
             keys = self._rng.random((self._items.shape[0],))
             self._shuffled = self._items[np.lexsort((keys, self._user))]
         self._calls += 1

@@ -104,3 +104,13 @@ def test_fit_separates_two_camps_that_endorse_different_content() -> None:
     camp = torch.arange(200) % 2 == 1
     agreement = (side == camp).float().mean().item()
     assert max(agreement, 1.0 - agreement) > 0.95
+
+
+def test_sampler_in_time_order_puts_the_earlier_items_in_the_context() -> None:
+    user = np.repeat(np.arange(3), 10)
+    item = np.arange(30)
+    time = np.tile(np.arange(10)[::-1], 3)  # a user's items run back in time
+    sampler = EndorsementSampler(user, item, num_users=3, min_items=6, event_time=time)
+    for _ in range(30):
+        context, target = sampler.sample(3, 8)
+        assert (time[context] < 5).all() and (time[target] >= 5).all()

@@ -33,6 +33,7 @@ from torch import Tensor, nn
 from torch.nn import functional
 
 SINKHORN_ITERATIONS: Final = 3
+SOFT_SINKHORN_ITERATIONS: Final = 10
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,21 +60,32 @@ class BeliefMapConfig:
     momentum: float = 0.99
 
 
-def balanced_assignment(scores: Tensor, sharpening: float) -> Tensor:
+def balanced_assignment(scores: Tensor, sharpening: float, strength: float = 1.0) -> Tensor:
     """Soft assignment of a batch to the prototypes with equal mass on each.
 
     Args:
         scores: ``(B, K)`` log-scores of every user for every prototype.
         sharpening: Scores are divided by it first.
+        strength: 1 holds every prototype to the same mass (Sinkhorn). Below 1
+            the equal masses are a soft constraint (unbalanced transport with a
+            KL penalty of weight ``strength / (1 - strength)`` times the
+            entropy's): prototypes may differ in size at a price. 0 is no balance.
 
     Returns:
-        ``(B, K)`` rows summing to one; every column sums to about ``B / K``.
+        ``(B, K)`` rows summing to one; with ``strength`` 1 every column sums
+        to about ``B / K``.
     """
     log_plan = scores / sharpening
-    for _ in range(SINKHORN_ITERATIONS):
-        log_plan = log_plan - torch.logsumexp(log_plan, dim=0, keepdim=True)
-        log_plan = log_plan - torch.logsumexp(log_plan, dim=1, keepdim=True)
-    return log_plan.exp()
+    if strength == 1.0:
+        for _ in range(SINKHORN_ITERATIONS):
+            log_plan = log_plan - torch.logsumexp(log_plan, dim=0, keepdim=True)
+            log_plan = log_plan - torch.logsumexp(log_plan, dim=1, keepdim=True)
+        return log_plan.exp()
+    rows = torch.zeros(log_plan.shape[0], 1, dtype=log_plan.dtype, device=log_plan.device)
+    for _ in range(SOFT_SINKHORN_ITERATIONS):
+        columns = -strength * torch.logsumexp(log_plan + rows, dim=0, keepdim=True)
+        rows = -torch.logsumexp(log_plan + columns, dim=1, keepdim=True)
+    return (log_plan + columns + rows).exp()
 
 
 class BeliefMap(nn.Module):

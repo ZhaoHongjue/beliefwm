@@ -42,6 +42,9 @@ class V6Config:
         hidden: Hidden width of the encoder; 0 is the linear encoder.
         balance: Whether the person target is balanced over the batch (Sinkhorn);
             otherwise it is only sharpened.
+        balance_strength: 1 is Sinkhorn's equal mass on every prototype; below
+            1 the equal masses are a soft constraint and prototypes may differ
+            in size (see ``balanced_assignment``).
         swapped: The person loss of SwAV: each half predicts the balanced
             assignment of the other, both read by the encoder itself (no slow
             encoder in the loss).
@@ -60,6 +63,7 @@ class V6Config:
     momentum: float = 0.99
     hidden: int = 0
     balance: bool = True
+    balance_strength: float = 1.0
     swapped: bool = False
     gain: str = "kalman"
 
@@ -302,7 +306,9 @@ class BeliefWMv6(nn.Module):
         """Cross-entropy of the assignment from the sharpened, balanced one of ``goal_scores``."""
         with torch.no_grad():
             if self.config.balance:
-                goal = balanced_assignment(goal_scores, self.config.sharpening)
+                goal = balanced_assignment(
+                    goal_scores, self.config.sharpening, self.config.balance_strength
+                )
             else:
                 goal = functional.softmax(goal_scores / self.config.sharpening, dim=1)
         return -(goal * functional.log_softmax(scores, dim=1)).sum(dim=1).mean()

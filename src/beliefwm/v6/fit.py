@@ -34,6 +34,8 @@ class FitConfig:
         dynamics_weight: Weight of the dynamics loss; 0 leaves it out.
         encoder_dynamics: Whether the dynamics loss reaches the encoder and the
             prototypes; otherwise it trains the predictor only.
+        ordered_halves: The two halves of a user in the person loss are the
+            earlier and the later half of their retweets, not a random split.
         min_users: Windows with fewer users are neither read nor scored.
         learning_rate: AdamW step size of the encoder and the prototypes.
         predictor_rate: AdamW step size of the predictor.
@@ -53,6 +55,7 @@ class FitConfig:
     person_weight: float = 1.0
     dynamics_weight: float = 1.0
     encoder_dynamics: bool = False
+    ordered_halves: bool = False
     min_users: int = 50
     learning_rate: float = 1e-3
     predictor_rate: float = 1e-2
@@ -124,6 +127,7 @@ def fit(
             num_users=corpus.num_users,
             min_items=settings.min_items,
             seed=settings.seed,
+            event_time=corpus.retweet_window[seen] if settings.ordered_halves else None,
         )
     slow_ids = {id(parameter) for parameter in model.slow_encoder.parameters()}
     head_ids = {id(parameter) for parameter in model.predictor.parameters()}
