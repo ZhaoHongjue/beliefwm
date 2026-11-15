@@ -261,39 +261,43 @@ The target follows the v1 protocol: the histogram of the LLM stance of a period'
 `ruwar` is the Russia–Ukraine war on Twitter: 1,109,399 items, 881,852 users, 2,345,843 timed retweets (matched back to their tweet by text; the raw files carry no retweeted id), LLM stance for 77% of the items. Its tables carry no language, so all items are kept (about 92% Latin script), and its volume is capped near 20,000 events a day. The files of `incas2:outputs/reactions/ruwar` lie flat; link `tables.npz` and `texts.jsonl` into a `tables/` folder. Day 0 is 2022-02-22; `--skip-days 38` starts on 1 April, after the weeks of the invasion.
 
 ```bash
-scripts/run_belief_wm_v6_folds.sh r_apr "0 1 2" --dataset ruwar --skip-days 38 --dump outputs/v6/days
-uv run python scripts/stance_belief_wm_v6.py outputs/v6/days/r_apr
+scripts/run_belief_wm_v6_folds.sh rp_apr "0 1 2" --dataset ruwar --skip-days 38 --dump outputs/v6/days
+uv run python scripts/stance_belief_wm_v6.py outputs/v6/days/rp_apr
 uv run python scripts/drift_belief_wm_v6.py --dataset ruwar
 ```
 
-Five folds, three seeds:
+**The LLM stance.** On all three corpora a post is rated 1 to 5 by a language model (the probability-weighted mean rating, mapped to `[-1, 1]`). One model's score is heaped at −1, 0 and +1 everywhere (its mean top probability is 0.96 to 0.98). `llm_stance.npy` of `uk_liz_truss` and `russophobia` is the mean of four models' ranks (`beliefwm.population.calibration.ensemble_scores`): smooth, but a rank within the corpus, so 0 is not "neutral" and values do not compare across corpora. `ruwar` first had one model's raw score (46% of the items at 0.00, 20% at +1.00; kept as `llm_stance_qwen14.npy`); the numbers below use the same four-model rank pooling as the other two (`llm_stance_pooled.npy`, correlation 0.84 with the single model). The only human check is 250 single-rater posts of `ruwar`: on its 200 random ones the single model has Spearman 0.47, sign accuracy 0.74 and kappa 0.51. The other two corpora have none.
 
-| | from 22 February (160 days) | from 1 April (122 days) |
+Five folds, three seeds, from 1 April (122 days; in brackets from 22 February, 160 days, where it differs in kind):
+
+| | 8 prototypes | 16 prototypes |
 |---|---|---|
-| user stance R² from the 16-d belief, unseen period | 0.383 | 0.393 |
-| user stance R² from the prototype shares, unseen period | 0.250 | 0.248 |
-| halves of a user on the same prototype (chance 0.19) | 0.61 | 0.64 |
-| NMI of prototypes with topics | 0.129 | 0.128 |
-| day-ahead KL | 0.0129 ± 0.0013 | 0.0114 ± 0.0001 |
-| vs persistence (runs won of 15) | +17% (9) | +27% (12) |
-| vs daily reversion | −4% (6) | +6% (10) |
-| vs training mean | +34% (15) | +32% (15) |
-| day-ahead SWD vs daily reversion | −5% (6) | +1% (9) |
-| inside the 90% interval, next window / day | 89% / 86% | 91% / 88% |
-| stance histogram a day ahead, W1: `renewed` | 0.0499 | 0.0500 |
-| population filter | 0.0449 (+10%, 15 of 15) | 0.0449 (+10%, 15 of 15) |
-| prototype filter × model | 0.0452 (+9%, 15 of 15) | 0.0450 (+10%, 15 of 15) |
+| user stance R² from the prototype shares, unseen period | 0.304 | 0.441 |
+| user stance R² from the 16-d belief, unseen period | 0.466 | 0.504 |
+| the same two with one model's raw score | 0.248, 0.393 | 0.379, 0.426 |
+| halves of a user on the same prototype | 0.64 | 0.52 |
+| NMI of prototypes with topics | 0.128 | 0.145 |
+| day-ahead KL vs persistence (runs won of 15) | +27% (12) | +20% |
+| vs daily reversion | +6% (10) (from 22 February: −4% (6)) | 0% (8) |
+| vs training mean | +32% (15) | |
+| day-ahead SWD vs daily reversion | +1% (9) | |
+| seed spread of the day-ahead KL | 0.0001 (from 22 February: 0.0013) | |
+| inside the 90% interval, next window / day | 91% / 88% | |
+| stance histogram a day ahead, W1: `renewed` | 0.0552 | |
+| population filter | 0.0508 (+8%, 9 of 15) | |
+| prototype filter × model | 0.0507 (+8%, 9 of 15) | |
 
-- **The belief space holds on a third corpus, the prototypes less so**: from the belief the stance R² is as on `russophobia` (0.39; `uk_liz_truss` 0.52, `russophobia` 0.38), but from the eight prototype shares it is 0.25 against 0.41 and 0.37 there (the R² quoted in the sections above is the one from the prototype shares). Seven of eight prototypes are in use.
-- **The forecast depends on the training period.** With the invasion weeks in it the usual composition is learned wrong, the seeds disagree (spread 0.0013) and the daily reversion is better. From April the model is ahead of it by 6% in KL but by 1% in SWD and MMD, as on `russophobia`; one fold of five is still lost. The two columns have different test days.
-- **The stance histogram is forecast better than every baseline in all 15 runs**, the cleanest of the three corpora; again the prototypes add nothing to the filter of the whole crowd.
+- **The belief space reads stance as on the other corpora** (0.47 from the belief; `uk_liz_truss` 0.52, `russophobia` 0.38), **eight prototypes read it less well** (0.30 against 0.41 and 0.37; the R² quoted in the sections above is the one from the prototype shares).
+- **More prototypes read stance better and forecast worse**: with one model's score the R² from the shares is 0.15, 0.25, 0.38, 0.44 for 4, 8, 16, 32 prototypes while the margin over the daily reversion goes +8%, +6%, 0%, −6% (4 and 32: one seed). Smaller prototypes are noisier readings of a window.
+- **The forecast depends on the training period.** With the invasion weeks in it the usual composition is learned wrong, the seeds disagree and the daily reversion is better. From April the model is ahead of it by 6% in KL but by 1% in SWD and MMD, as on `russophobia`; one fold of five is still lost.
+- **The stance histogram is forecast 8% better than the best simple baseline** a day ahead, in 9 of 15 runs (with the heaped single-model score: 10%, 15 of 15); again the prototypes add nothing to the filter of the whole crowd.
 
 **Single users hardly move** (`scripts/drift_belief_wm_v6.py`: a user's mean LLM stance in the 14 days before a boundary against the 14 days after, users with 8 scored timed retweets on each side, against 40 shuffles of the same retweets):
 
 | | users tested | beyond their own shuffles (5% when nobody moves) | median shift (shuffled) |
 |---|---|---|---|
 | `uk_liz_truss` | 4,217 | 8.7% | 0.11 to 0.14 (0.11 to 0.13) |
-| `ruwar` | 15,915 | 10.0% | 0.08 to 0.11 (0.09 to 0.11) |
+| `ruwar` | 15,915 | 9.9% | 0.08 to 0.11 (0.09 to 0.11) |
 
 (`russophobia` has too few timed retweets for the test.) About one user in twenty moves beyond noise, by little. The crowd's composition changes mostly by who speaks, which is why the dynamics are a filter on the crowd and why a person loss on time-ordered halves would have no drift to learn. This agrees with the person-level work on `incas2` (`src/beliefwm/userwm`, `src/beliefwm/personwm`): no learned person-level predictor beat "the user stays where they were" on unseen periods.
 
