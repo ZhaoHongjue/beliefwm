@@ -57,7 +57,7 @@ class V6Config:
     momentum: float = 0.99
     hidden: int = 0
     balance: bool = True
-    gain: str = "count"
+    gain: str = "kalman"
 
     def __post_init__(self) -> None:
         if self.gain not in ("count", "constant", "none", "kalman"):

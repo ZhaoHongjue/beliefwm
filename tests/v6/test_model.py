@@ -51,8 +51,8 @@ def test_a_small_window_only_lets_the_state_decay() -> None:
 
 
 def test_count_gain_trusts_large_windows_more() -> None:
-    predictor = CompositionPredictor(_config())
-    assert predictor.config.gain == "count"
+    predictor = CompositionPredictor(_config(gain="count"))
+    assert V6Config(input_dim=8).gain == "kalman"
     users = torch.tensor([[10.0, 10000.0]])
     gain = predictor.gain(users)
     assert float(gain[0, 0]) < 0.1 < 0.9 < float(gain[0, 1])

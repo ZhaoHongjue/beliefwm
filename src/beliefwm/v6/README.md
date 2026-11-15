@@ -25,12 +25,14 @@ Scripts: `scripts/run_belief_wm_v6.py` (train one model and print every score; `
 
 ```
 y_t      = clr(pi_t) - usual
-g_t      = N_t / (N_t + n0)                  how much a window of N_t users is trusted
+P_t^-    = rho^2 * P_{t-1} + q               how uncertain the state is before the window
+g_t      = P_t^- / (P_t^- + r / N_t)         how much a window of N_t users is trusted
 s_t      = (1 - g_t) * rho * s_{t-1} + g_t * y_t
+P_t      = (1 - g_t) * P_t^-
 clr(pi_{t+h}) = usual + rho^h * s_t
 ```
 
-Three things are learned: the usual composition, how much of a deviation survives one window (`rho`), and how many users a window needs to count as much as everything before it (`n0`). The dynamics loss is the KL divergence of the forecast from the next window's composition as the slow encoder reads it. **It trains the predictor only**: its gradient is stopped before the encoder and the prototypes (see the ablation).
+This is a Kalman filter with one variance for all coordinates: the state moves with noise `q` per window and a window of `N` users reads it with noise `r / N`. Four things are learned: the usual composition, how much of a deviation survives one window (`rho`), and the two noises. `P` gives every forecast an uncertainty. With `P^-` frozen the gain is `N_t / (N_t + n0)`, `n0 = r / P^-` (`--gain count`, the default until 2026-11-14). The dynamics loss is the KL divergence of the forecast from the next window's composition as the slow encoder reads it. **It trains the predictor only**: its gradient is stopped before the encoder and the prototypes (see the ablation).
 
 ## How to run
 
@@ -40,7 +42,7 @@ uv run python scripts/report_belief_wm_v6.py outputs/v6/final        # figures +
 uv run python scripts/run_belief_wm_v6.py --fold 0 --seed 0          # one of the five expanding folds
 uv run python scripts/run_belief_wm_v6.py --dataset russophobia --untimed --fold 0   # the other corpus
 uv run python scripts/run_belief_wm_v6.py --baseline v1 --fold 0     # BeliefWMv1 on the same windows
-uv run python scripts/run_belief_wm_v6.py --gain kalman --fold 0     # the predictor as a Kalman filter
+uv run python scripts/run_belief_wm_v6.py --gain count --fold 0      # the steady-state gain N / (N + n0)
 scripts/run_belief_wm_v6_folds.sh s_main "0 1 2" --dump outputs/v6/days   # daily and window series of every fold
 uv run python scripts/stance_belief_wm_v6.py outputs/v6/days/s_main  # forecasts of the LLM stance histogram
 ```
@@ -102,6 +104,7 @@ Day-ahead: at the end of day `d` the model forecasts the composition of the whol
 | Variant | seeds | day-ahead KL | vs persistence | vs daily reversion | vs mean | next-window KL (persistence) |
 |---|---|---|---|---|---|---|
 | **BeliefWMv6** | 3 | 0.0075 ± 0.0002 | +29% (0.0106) | +15% (0.0088) | +49% (0.0147) | 0.0088 (0.0099) |
+| steady-state gain `N / (N + n0)` | 3 | 0.0075 ± 0.0002 | +29% (0.0106) | +15% (0.0088) | +49% (0.0147) | 0.0088 (0.0099) |
 | one gain for every window | 3 | 0.0079 ± 0.0002 | +25% (0.0106) | +10% (0.0088) | +46% (0.0147) | 0.0088 (0.0099) |
 | no state: last window only (gain 1) | 3 | 0.0086 ± 0.0004 | +19% (0.0106) | +2% (0.0088) | +42% (0.0147) | 0.0088 (0.0099) |
 | daily windows | 3 | 0.0092 ± 0.0003 | +16% (0.0110) | -1% (0.0091) | +40% (0.0152) | 0.0092 (0.0110) |
@@ -115,7 +118,8 @@ Day-ahead: at the end of day `d` the model forecasts the composition of the whol
 
 - The model beats **persistence by 29%, the training mean by 49% and the daily reversion by 15%**, with a seed spread of 0.0002.
 - **Where the gain over the daily reversion comes from**: 3-hour windows (daily windows give exactly the daily reversion), a state carried across windows (0.0086 without it, 0.0079 with it), and trusting a window by its number of users (0.0079 to 0.0075); each step is larger than the seed spread, three seeds each. KL values of variants with another encoder are in another space, so compare their gains over the baselines, not the KL itself. Windows differ a hundredfold in size; one gain cannot weigh a night window of thirty users and a peak window of three thousand.
-- What the predictor learned: a deviation keeps 0.87 per 3 hours (half-life about 15 hours), and a window of about 134 users counts as much as the state before it.
+- The first four rows are with the Kalman gain as the default (rerun 2026-11-14); the rows below them were run with the steady-state gain, which forecasts the same (0.00746 against 0.00752) and does not touch the encoder.
+- What the predictor learned: a deviation keeps 0.88 per 3 hours (half-life about 16 hours); with the steady-state gain a window of about 134 users counts as much as the state before it.
 - Forecast error by horizon (figure `horizons.png` of the report): the model is below both the last window and the training mean at every horizon from 3 to 48 hours.
 
 ### What was tried and is not in the model
@@ -193,7 +197,7 @@ The KL divergence treats the prototypes as unrelated classes. Two distances that
 
 The order is the same under the three distances and the model beats persistence and the mean in all 15 runs of both corpora. Its margin over the daily reversion shrinks under the geometric distances (on `uk_liz_truss` 12 of 15 runs, on `russophobia` 8 or 9 of 15): part of the KL margin is mass moved between prototypes that lie close.
 
-### The predictor as a Kalman filter (`--gain kalman`)
+### The predictor as a Kalman filter (the default) against its steady state (`--gain count`)
 
 The count gain is the steady state of a Kalman filter. With a state that follows `s_t = rho * s_{t-1} + noise(q)` and a window that reads it as `y_t = s_t + noise(r / N_t)`:
 
@@ -222,7 +226,7 @@ so `n0 = r / P^-` with `P^-` frozen. The Kalman gain carries `P` (one variance f
 - Fitted offline on the same compositions, a Kalman filter trained by its likelihood is not steadily better (+2.6% and −2.0% day-ahead KL), and reading noise by prototype from the multinomial variance of the clr coordinates is worse (+1.4% and −3.8%).
 - The report of a Kalman model has one more figure, `surprise.png`: the root mean square z-score of every day against the line 19 of 20 days should stay below (`outputs/v6/final_kalman/report`, `outputs/v6/final_russophobia_kalman/report`). On `uk_liz_truss` (one model, trained on the days before the mini-budget) 8% of the days are above the line; the largest are 27 June and 4 July, and the days Truss won (5 September) and of the mini-budget, while the days Kwarteng was sacked and Truss resigned are not above it: the composition of who spoke did not jump on them. On `russophobia` 15% are above the line (its day intervals are too narrow), the largest 26 June and 3 September.
 
-The Kalman gain is not the default; the ablations above were run with the count gain.
+The Kalman gain is the default since 2026-11-14. The predictor's ablations were rerun with it on both corpora (constant gain, no state, daily windows; three seeds, five folds) and give the same numbers to the last digit shown: `uk_liz_truss` 0.0079, 0.0086, 0.0092 and `russophobia` 0.0467, 0.0489, 0.0515 against 0.0075 and 0.0440. The encoder's ablations were not rerun: the dynamics loss does not reach the encoder, so the gain cannot change them.
 
 ### Forecasting the crowd's LLM stance (`scripts/stance_belief_wm_v6.py`)
 

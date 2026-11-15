@@ -237,7 +237,7 @@ def main() -> None:
     parser.add_argument("--no-balance", action="store_true")
     parser.add_argument("--momentum", type=float, default=0.99)
     parser.add_argument("--horizons", type=int, default=1)
-    parser.add_argument("--gain", choices=["count", "constant", "none", "kalman"], default="count")
+    parser.add_argument("--gain", choices=["count", "constant", "none", "kalman"], default="kalman")
     parser.add_argument("--runs", type=int, default=4)
     parser.add_argument("--run-length", type=int, default=24)
     parser.add_argument("--burn-in", type=int, default=8)
