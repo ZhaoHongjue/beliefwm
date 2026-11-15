@@ -15,3 +15,6 @@ __pycache__/
 
 # Training runs and other generated results.
 /outputs/
+
+# Article-level GDELT downloads: rebuilt by scripts/fetch_gdelt_gkg.py.
+/datasets/gdelt/raw/*_articles/

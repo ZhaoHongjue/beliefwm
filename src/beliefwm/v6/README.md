@@ -40,6 +40,9 @@ uv run python scripts/report_belief_wm_v6.py outputs/v6/final        # figures +
 uv run python scripts/run_belief_wm_v6.py --fold 0 --seed 0          # one of the five expanding folds
 uv run python scripts/run_belief_wm_v6.py --dataset russophobia --untimed --fold 0   # the other corpus
 uv run python scripts/run_belief_wm_v6.py --baseline v1 --fold 0     # BeliefWMv1 on the same windows
+uv run python scripts/run_belief_wm_v6.py --gain kalman --fold 0     # the predictor as a Kalman filter
+scripts/run_belief_wm_v6_folds.sh s_main "0 1 2" --dump outputs/v6/days   # daily and window series of every fold
+uv run python scripts/stance_belief_wm_v6.py outputs/v6/days/s_main  # forecasts of the LLM stance histogram
 ```
 
 `--untimed` also gives the person loss the retweets that have no time of their own, dated by the window of the retweeted item (most retweets of `russophobia`).
@@ -169,6 +172,86 @@ News, on the day level (as in the section above; change of the day-ahead KL, neg
 
 The GDELT tilt helps in every fold and beats nearly every wrong-day shift in the three middle folds, so the same small same-day relation as on `uk_liz_truss` is there, again only with the larger feed, and again too small (1.2%) to be a part of the model.
 
+## Other distances, the Kalman form and the LLM stance (both corpora, 2026-11-14)
+
+Five folds, three seeds, as above.
+
+### Sliced Wasserstein and MMD of the day-ahead forecast
+
+The KL divergence treats the prototypes as unrelated classes. Two distances that know where the prototypes lie: a composition is a distribution with mass `pi_k` at the unit prototype `c_k`; the sliced Wasserstein-1 distance (256 directions, exact on each) and the MMD (Gaussian kernel, width the median distance between prototypes) of the forecast from what came (`sliced_wasserstein_rows`, `mmd_rows`).
+
+| Day-ahead | KL | SWD | MMD |
+|---|---|---|---|
+| `uk_liz_truss`: BeliefWMv6 | 0.0075 | 0.0111 | 0.0269 |
+| vs persistence | +29% | +15% | +15% |
+| vs daily reversion | +15% | +5% | +6% |
+| vs training mean | +49% | +26% | +26% |
+| `russophobia`: BeliefWMv6 | 0.0440 | 0.0264 | 0.0659 |
+| vs persistence | +29% | +16% | +17% |
+| vs daily reversion | +4% | +1% | +1% |
+| vs training mean | +28% | +18% | +18% |
+
+The order is the same under the three distances and the model beats persistence and the mean in all 15 runs of both corpora. Its margin over the daily reversion shrinks under the geometric distances (on `uk_liz_truss` 12 of 15 runs, on `russophobia` 8 or 9 of 15): part of the KL margin is mass moved between prototypes that lie close.
+
+### The predictor as a Kalman filter (`--gain kalman`)
+
+The count gain is the steady state of a Kalman filter. With a state that follows `s_t = rho * s_{t-1} + noise(q)` and a window that reads it as `y_t = s_t + noise(r / N_t)`:
+
+```
+P_t^- = rho^2 * P_{t-1} + q
+g_t   = P_t^- / (P_t^- + r / N_t) = N_t / (N_t + r / P_t^-)
+s_t   = (1 - g_t) * rho * s_{t-1} + g_t * y_t
+P_t   = (1 - g_t) * P_t^-
+```
+
+so `n0 = r / P^-` with `P^-` frozen. The Kalman gain carries `P` (one variance for all coordinates), which grows through windows that are not read. It is trained by the same KL loss; that loss fixes only `q / r`, and the common scale of the two is set afterwards in closed form, as the mean squared one-step z-score of the training windows (`CompositionPredictor.set_scale`; the forecasts do not change).
+
+| | `uk_liz_truss`: count gain | Kalman | `russophobia`: count gain | Kalman |
+|---|---|---|---|---|
+| day-ahead KL | 0.00752 | 0.00746 | 0.04400 | 0.04397 |
+| day-ahead SWD | 0.01106 | 0.01102 | 0.02642 | 0.02641 |
+| next-window KL | 0.00879 | 0.00881 | 0.03599 | 0.03604 |
+| inside the 90% interval, next window | | 91% | | 93% |
+| inside the 90% interval, next day | | 94% | | 87% |
+| inside the 50% interval, next window | | 64% | | 60% |
+| spread of the z-scores, next window / day | | 0.98 / 0.81 | | 0.91 / 0.99 |
+
+- **The point forecasts are the same** (within 1%, 7 to 9 of 15 runs each way): with a window every three hours and few gaps, `P` sits at its steady value.
+- **The stated uncertainty is usable**: the 90% interval of the next window holds 91% and 93% of the test readings, in every fold between 87% and 94%. The day's interval is derived from the window parameters and is rougher (94% and 87%; on `russophobia` between 80% and 92% over the folds). The 50% interval is too wide on `uk_liz_truss`: the errors have a sharper peak and heavier tails than a Gaussian.
+- `russophobia` has three times the process noise of `uk_liz_truss` (0.041 against 0.012): its state itself moves more, beyond its windows being smaller.
+- Fitted offline on the same compositions, a Kalman filter trained by its likelihood is not steadily better (+2.6% and −2.0% day-ahead KL), and reading noise by prototype from the multinomial variance of the clr coordinates is worse (+1.4% and −3.8%).
+- The report of a Kalman model has one more figure, `surprise.png`: the root mean square z-score of every day against the line 19 of 20 days should stay below (`outputs/v6/final_kalman/report`, `outputs/v6/final_russophobia_kalman/report`). On `uk_liz_truss` (one model, trained on the days before the mini-budget) 8% of the days are above the line; the largest are 27 June and 4 July, and the days Truss won (5 September) and of the mini-budget, while the days Kwarteng was sacked and Truss resigned are not above it: the composition of who spoke did not jump on them. On `russophobia` 15% are above the line (its day intervals are too narrow), the largest 26 June and 3 September.
+
+The Kalman gain is not the default; the ablations above were run with the count gain.
+
+### Forecasting the crowd's LLM stance (`scripts/stance_belief_wm_v6.py`)
+
+The target follows the v1 protocol: the histogram of the LLM stance of a period's speakers (20 bins on `[-1, 1]`), scored by Wasserstein-1 in stance units, MMD (Gaussian kernel, width 0.25) and the squared error of the mean stance. The histogram is exactly a mixture over the prototypes, `H_t(b) = sum_k q_t(k) f_t(k, b)`: who speaks times how each prototype's speakers speak. The forecast (`beliefwm.v6.stance`) keeps a state of `f` per prototype, filtered like the composition (`g = N / (N + n0)`, decay toward the prototype's training histogram; both numbers chosen on the training rows), and mixes the states by the composition the model forecasts. The stance scores enter this readout only. Baselines: the histogram before (`persistence`), the training histogram (`constant`), the one before blended toward the training histogram (`renewed`, the blend chosen on the training rows), and the same filter with the crowd as one group (`population filter`).
+
+| Next day, W1 (change against `renewed`, runs won of 15) | `uk_liz_truss` | `russophobia` |
+|---|---|---|
+| persistence | 0.0879 (−3.8%) | 0.1806 (−8.0%) |
+| constant | 0.1128 (−33.3%) | 0.2083 (−24.6%) |
+| renewed | 0.0846 | 0.1671 |
+| population filter | 0.0809 (+4.4%, 12) | 0.1564 (+6.4%, 12) |
+| prototype filter × model forecast | 0.0823 (+2.7%, 11) | 0.1538 (+8.0%, 12) |
+| prototype filter × today's composition | 0.0870 (−2.8%, 4) | 0.1575 (+5.7%, 12) |
+| prototype filter × the composition that came (bound) | 0.0802 (+5.2%, 12) | 0.1412 (+15.5%, 12) |
+
+| Next window, W1 | `uk_liz_truss` | `russophobia` |
+|---|---|---|
+| persistence | 0.0772 (−3.1%) | 0.1415 (−3.4%) |
+| renewed | 0.0748 | 0.1369 |
+| population filter | 0.0739 (+1.3%, 12) | 0.1326 (+3.1%, 15) |
+| prototype filter × model forecast | 0.0741 (+1.0%, 13) | 0.1353 (+1.2%, 11) |
+| prototype filter × the composition that came (bound) | 0.0711 (+5.0%, 15) | 0.1220 (+10.9%, 15) |
+
+- **Filtering beats the baselines** by 3% to 8% a day ahead (11 or 12 of 15 runs) and by 1% to 3% a window ahead; MMD and the mean stance go the same way (the mean stance error of the next day falls by 7% to 11%).
+- **The prototypes add nothing steady to it**: one state for the whole crowd does as well (better on `uk_liz_truss`, a little worse a day ahead on `russophobia`). The gain is the filter's.
+- **The model's composition forecast is worth more than today's composition** (−2.8% to +2.7% on `uk_liz_truss`, +5.7% to +8.0% on `russophobia`), and the composition that came is worth 5% to 15%: the prototypes hold information about the stance histogram that the day-ahead composition forecast does not reach.
+- A fixed histogram per prototype (no state) is as bad as `constant`, and stays bad with the composition that came: how a prototype's speakers speak changes from day to day.
+- **How much room there is.** Resampling a test day's users gives a floor of the day-ahead W1 of 0.008 (`uk_liz_truss`) and 0.027 (`russophobia`): with users taken as independent, the daily changes are far beyond sampling noise. But a day's histogram rests on about 70 effective tweets (the ten largest hold three in ten of its events); resampling tweets with all who posted or retweeted them gives 0.055 and 0.081 against a persistence of 0.084 and 0.131 on the same event-level histograms. About two thirds of the baseline's error is which tweets took off that day.
+
 ## BeliefWMv1 on the same data (`--baseline v1`)
 
 BeliefWMv1 with its own losses and recipe (sliced Wasserstein prediction, RDMReg, user consistency; 60 epochs), given the same frozen embeddings, a linear encoder (with v1's non-negative output) and the same 3-hour windows. v1 has no prototypes; eight are fitted by k-means on its training beliefs so that the same scores apply. Five folds, three seeds.
@@ -195,6 +278,6 @@ v1's predictor, which pushes the crowd of users forward, is worse than repeating
 
 - **The dynamics are simple**: one decay rate and a filter. Every richer structure tried above failed out of sample. The model forecasts how a shock fades, not which shock comes.
 - **Nothing conditions the dynamics inside the model.** The news of the target day improves the day-ahead forecast by 2.6% (`uk_liz_truss`) and 1.2% (`russophobia`) with the GDELT feeds and not with the smaller ones; earlier news does not help at all.
-- **The forecast is of who speaks, not of how negative the day is**: a linear readout from the composition to the day's mean LLM stance of the content does not hold across the mini-budget (it explains 46% before, and is worse than nothing after), so the composition forecast does not improve a forecast of that series over persistence.
+- **The forecast is of who speaks, not of how negative the day is**: a fixed readout from the composition to the LLM stance does not hold over time (on `uk_liz_truss` it explains 46% of the day's mean stance before the mini-budget and is worse than nothing after). The stance histogram can be forecast better than its baselines only with a filtered stance state, and that state works as well without the prototypes.
 - **Four of the eight prototypes are near-copies** of the majority camp (the balance constraint).
 - Two corpora, one language model's embeddings. The sweeps of K and of the belief dimension have one seed.

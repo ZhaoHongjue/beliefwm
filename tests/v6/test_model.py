@@ -98,3 +98,30 @@ def test_hidden_layer_makes_an_mlp() -> None:
     model = BeliefWMv6(_config(hidden=5))
     assert model.beliefs(torch.randn(3, 8)).shape == (3, 4)
     assert model.beliefs(torch.randn(3, 8), slow=True).shape == (3, 4)
+
+
+def test_the_kalman_gain_grows_with_the_users_and_after_a_gap() -> None:
+    predictor = CompositionPredictor(_config(gain="kalman"))
+    share = torch.softmax(torch.randn(1, 6, 3), dim=-1)
+    # windows 2 to 4 are too small to be read: the state only decays and its variance grows
+    users = torch.tensor([[500.0, 500.0, 1.0, 1.0, 1.0, 500.0]])
+    states, spreads = predictor.filter(share, users, 10)
+    assert torch.allclose(states[:, 2], predictor.decay * states[:, 1], atol=1e-6)
+    assert float(spreads[0, 4]) > float(spreads[0, 3]) > float(spreads[0, 2]) > float(spreads[0, 1])
+    assert float(spreads[0, 5]) < float(spreads[0, 4])
+    few, _ = predictor.filter(share[:, :1], torch.tensor([[20.0]]), 10)
+    many, _ = predictor.filter(share[:, :1], torch.tensor([[20000.0]]), 10)
+    assert float(few.abs().sum()) < float(many.abs().sum())
+
+
+def test_the_scale_of_the_noises_does_not_move_the_forecasts() -> None:
+    torch.manual_seed(0)
+    predictor = CompositionPredictor(_config(gain="kalman"))
+    share = torch.softmax(torch.randn(40, 3), dim=-1)
+    users = torch.full((40,), 200.0)
+    before = predictor(share[None], users[None], 10)
+    factor = predictor.set_scale(share, users, 10)
+    assert factor != 1.0
+    assert torch.allclose(predictor(share[None], users[None], 10), before, atol=1e-5)
+    # after scaling, the one-step z-scores of the same series have unit mean square
+    assert abs(predictor.set_scale(share, users, 10) - 1.0) < 1e-3

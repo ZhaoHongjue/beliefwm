@@ -17,6 +17,7 @@ from beliefwm.v6.evaluate import (
     eta_squared,
     forecast,
     forecast_days,
+    forecast_z,
     kl_rows,
     mmd_rows,
     mutual_information,
@@ -29,6 +30,7 @@ from beliefwm.v6.evaluate import (
 )
 from beliefwm.v6.fit import FitConfig, fit
 from beliefwm.v6.model import V6Config
+from beliefwm.v6.stance import BINS, stance_bins
 
 
 def topics(corpus: Corpus, count: int, path: Path) -> np.ndarray:
@@ -235,7 +237,7 @@ def main() -> None:
     parser.add_argument("--no-balance", action="store_true")
     parser.add_argument("--momentum", type=float, default=0.99)
     parser.add_argument("--horizons", type=int, default=1)
-    parser.add_argument("--gain", choices=["count", "constant", "none"], default="count")
+    parser.add_argument("--gain", choices=["count", "constant", "none", "kalman"], default="count")
     parser.add_argument("--runs", type=int, default=4)
     parser.add_argument("--run-length", type=int, default=24)
     parser.add_argument("--burn-in", type=int, default=8)
@@ -266,6 +268,9 @@ def main() -> None:
     )
     parser.add_argument("--tag", default="")
     parser.add_argument("--save", type=Path, default=None)
+    parser.add_argument(
+        "--dump", type=Path, default=None, help="folder for the daily series of this run"
+    )
     args = parser.parse_args()
 
     start, total_days = PERIODS[args.dataset]
@@ -340,6 +345,13 @@ def main() -> None:
         model = fit(corpus, cut, config, settings)
     reading = read(model, corpus)
     out: dict[str, float | str] = {"tag": args.tag}
+    if args.gain == "kalman":
+        # the forecast error leaves the scale of the two noises free; the training windows set it
+        out["noise_scale"] = model.predictor.set_scale(
+            torch.from_numpy(reading.composition[:cut]).float().to(args.device),
+            torch.from_numpy(users[:cut].astype(np.float32)).to(args.device),
+            floor,
+        )
 
     # --- representation: user stance from mean belief, before and after the cut
     slot_beliefs = torch.nn.functional.normalize(reading.slot_beliefs, dim=1).double().cpu().numpy()
@@ -493,6 +505,45 @@ def main() -> None:
         out[f"day_mmd_{name}"] = float(
             np.average(mmd_rows(day_comp[dtest + 1], fc[dtest], atoms), weights=dweight[dtest])
         )
+    if args.dump is not None:
+        # what a forecast of the LLM stance needs: every day's composition and its forecasts,
+        # and the stance of every prototype's speakers on every day
+        slot_stance = corpus.slot_stance()
+        scored = np.flatnonzero(~np.isnan(slot_stance))
+        slot_day = corpus.slot_window[scored] // per_day
+        assignment = reading.slot_assignment.double().cpu().numpy()[scored]
+        value = slot_stance[scored]
+        classes = stance_bins(value)
+        mass = np.zeros((num_days, args.prototypes))
+        total = np.zeros((num_days, args.prototypes))
+        histogram = np.zeros((num_days, BINS, args.prototypes))
+        np.add.at(mass, slot_day, assignment)
+        np.add.at(total, slot_day, assignment * value[:, None])
+        np.add.at(histogram, (slot_day, classes), assignment)
+        window_histogram = np.zeros((days, BINS, args.prototypes), dtype=np.float32)
+        np.add.at(window_histogram, (corpus.slot_window[scored], classes), assignment)
+        args.dump.mkdir(parents=True, exist_ok=True)
+        np.savez(
+            args.dump / f"{args.tag}.npz",
+            window_composition=comp,
+            window_users=users,
+            window_forecast=predicted,
+            window_train=train,
+            window_test=test,
+            window_weight=weight,
+            window_classes=window_histogram,
+            volume_profile=volume_profile,
+            decay=float(model.predictor.decay.detach()),
+            composition=day_comp,
+            users=day_users,
+            train=dtrain,
+            test=dtest,
+            weight=dweight,
+            stance_mass=mass,
+            stance_total=total,
+            stance_classes=histogram,
+            **{f"forecast_{name}": fc for name, fc in day_forecasts.items()},
+        )
     # --- the same day-ahead forecast, tilted toward the target day's news (and toward wrong days')
     base_clr = np.log(np.clip(day_forecasts["model"], 1e-9, None))
     base_clr -= base_clr.mean(1, keepdims=True)
@@ -522,6 +573,15 @@ def main() -> None:
         out[f"day_kl_{name}_wrong_days"] = float(np.mean(wrong))
         out[f"{name}_wrong_days_better"] = float(np.mean(np.array(wrong) < real))
         out[f"{name}_gain"] = gain
+    if args.gain == "kalman":
+        # are the stated uncertainties right? z-scores of the test windows and the test days
+        window_z, day_z = forecast_z(model, comp, users, floor, volume_profile)
+        for name, z in (("window", window_z[test]), ("day", day_z[dtest])):
+            out[f"{name}_z_spread"] = float(z.std())
+            out[f"{name}_inside_50"] = float((np.abs(z) < 0.6745).mean())
+            out[f"{name}_inside_90"] = float((np.abs(z) < 1.6449).mean())
+        out["process_noise"] = float(model.predictor.process.detach())
+        out["reading_noise"] = float(model.predictor.noise.detach())
     out["decay"] = float(model.predictor.decay.detach())
     out["pseudo_count"] = float(model.predictor.pseudo_count.detach())
     out["reversion_rho"] = rho

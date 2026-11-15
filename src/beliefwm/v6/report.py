@@ -17,10 +17,11 @@ import numpy as np
 import torch
 from matplotlib.axes import Axes
 from matplotlib.colors import LinearSegmentedColormap
+from matplotlib.dates import date2num
 from numpy.typing import NDArray
 
 from beliefwm.v6.data import Corpus
-from beliefwm.v6.evaluate import Reading, forecast_days, kl_rows, read, states
+from beliefwm.v6.evaluate import Reading, forecast_days, forecast_z, kl_rows, read, states
 from beliefwm.v6.model import BeliefWMv6
 
 Array = NDArray[np.float64]
@@ -545,6 +546,68 @@ def figure_forecast(
     plt.close(figure)
 
 
+def figure_surprise(
+    model: BeliefWMv6,
+    corpus: Corpus,
+    composition: Array,
+    cut_day: int,
+    min_users: int,
+    events: tuple[tuple[str, str], ...],
+    path: Path,
+) -> None:
+    """How far each day fell from its forecast, in units of the uncertainty the model stated."""
+    _, day_users = daily(corpus, composition)
+    users = corpus.window_users()
+    cut = cut_day * corpus.per_day
+    volume = users[:cut].reshape(-1, corpus.per_day).sum(0) / users[:cut].sum()
+    _, day_z = forecast_z(model, composition, users, min_users, volume)
+    surprise = np.sqrt((day_z**2).mean(axis=1))
+    days = np.arange(1, day_z.shape[0] + 1)
+    shown = (day_users[days] >= 200) & (day_users[days - 1] >= 200)
+    start = datetime.fromtimestamp(corpus.start, tz=UTC)
+    dates = np.array([start + timedelta(days=int(d)) for d in days])
+    # the clr coordinates of K shares have K - 1 free directions
+    count = day_z.shape[1]
+    draws = np.random.default_rng(0).chisquare(count - 1, 200_000) / count
+    limit = float(np.sqrt(np.quantile(draws, 0.95)))
+    above = shown & (surprise > limit)
+    figure, axis = plt.subplots(figsize=(9.6, 3.6), facecolor=SURFACE)
+    _style(axis)
+    axis.bar(dates[shown & ~above], surprise[shown & ~above], width=0.8, color=NEUTRAL)
+    axis.bar(dates[above], surprise[above], width=0.8, color=AGAINST)
+    axis.axhline(limit, color=INK, linewidth=0.8, linestyle=(0, (4, 2)))
+    axis.text(
+        dates[-1],
+        limit,
+        "19 of 20 days should stay below this line ",
+        fontsize=8,
+        color=INK,
+        va="bottom",
+        ha="right",
+        bbox={"facecolor": SURFACE, "edgecolor": "none", "pad": 1.5},
+    )
+    top = float(surprise[shown].max()) * 1.05
+    for date, label in events:
+        moment = float(date2num(datetime.fromisoformat(date).replace(tzinfo=UTC)))  # type: ignore[no-untyped-call]
+        axis.axvline(moment, color=INK, linewidth=0.7, linestyle=(0, (2, 2)))
+        axis.text(moment, top, label, fontsize=7.5, color=INK, rotation=30, ha="left", va="bottom")
+    cut_date = float(date2num(start + timedelta(days=cut_day)))  # type: ignore[no-untyped-call]
+    axis.axvline(cut_date, color=FOR, linewidth=1.2)
+    axis.text(cut_date, top * 0.92, " training ends", fontsize=8, color=FOR, va="top")
+    axis.set_ylim(0, top)
+    axis.set_ylabel("surprise (z-score, root mean square)", color=MUTED, fontsize=9)
+    share = float(above.sum() / max(shown.sum(), 1))
+    axis.set_title(
+        f"Days the day-ahead forecast did not expect ({share:.0%} of days above the line)",
+        color=INK,
+        fontsize=10,
+        loc="left",
+        pad=46,
+    )
+    figure.savefig(path, dpi=150, bbox_inches="tight", facecolor=SURFACE)
+    plt.close(figure)
+
+
 def horizon_scores(
     model: BeliefWMv6, corpus: Corpus, composition: Array, cut: int, min_users: int, longest: int
 ) -> dict[str, Array]:
@@ -620,14 +683,14 @@ margin:10px 0}}
 </style>
 <h1>{title}</h1><p>{notes}</p>
 <p>The predictor keeps <b>{decay:.2f}</b> of a deviation per {hours}-hour window
-(half-life {half_life:.0f} hours); a window of <b>{pseudo:.0f}</b> users counts as much as
-the state carried so far.</p>
+(half-life {half_life:.0f} hours); {trust}</p>
 <h2>Belief space</h2><img src="map.png" alt="users in belief space">
 <h2>Prototypes</h2><img src="prototypes.png" alt="prototype stance and size">
 <img src="camps.png" alt="hashtag camps on prototypes">
 <h2>Dynamics</h2><img src="series.png" alt="daily composition">
 <img src="forecast.png" alt="day-ahead forecast">
 <img src="horizons.png" alt="forecast error by horizon">
+{surprise}
 <h2>What each prototype says</h2>
 <p>Hashtags used by many more of the prototype's users than of all users (camp hashtags never
 place a user), and the widely endorsed tweets the prototype claims most.</p>
@@ -662,6 +725,30 @@ def write_report(
         model, corpus, reading.composition, cut_day * corpus.per_day, min_users, 2 * corpus.per_day
     )
     figure_horizons(scores, corpus.hours, out / "horizons.png")
+    predictor = model.predictor
+    kalman = model.config.gain == "kalman"
+    surprise = ""
+    trust = (
+        f"a window of <b>{float(predictor.pseudo_count.detach()):.0f}</b> users counts as much "
+        "as the state carried so far."
+    )
+    if kalman:
+        figure_surprise(
+            model,
+            corpus,
+            reading.composition,
+            cut_day,
+            min_users,
+            landmarks.events,
+            out / "surprise.png",
+        )
+        surprise = '<img src="surprise.png" alt="days the forecast did not expect">'
+        steady = float((predictor.process / (1 - predictor.decay**2)).detach())
+        trust = (
+            "a window is trusted by the Kalman gain: a window of "
+            f"<b>{float(predictor.noise.detach()) / steady:.0f}</b> users is as certain as a "
+            "state that has not been read for long."
+        )
     half_life = np.log(0.5) / np.log(float(model.predictor.decay.detach())) * corpus.hours
     cards = []
     for rank, k in enumerate(picture.order):
@@ -685,7 +772,8 @@ def write_report(
         decay=float(model.predictor.decay.detach()),
         hours=corpus.hours,
         half_life=half_life,
-        pseudo=float(model.predictor.pseudo_count.detach()),
+        trust=trust,
+        surprise=surprise,
         cards="".join(cards),
     )
     (out / "report.html").write_text(page)

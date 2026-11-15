@@ -11,7 +11,7 @@ from torch import Tensor
 from torch.nn import functional
 
 from beliefwm.v6.data import Corpus
-from beliefwm.v6.model import BeliefWMv6, segment_mean
+from beliefwm.v6.model import BeliefWMv6, centred_log, segment_mean
 
 Array = NDArray[np.float64]
 
@@ -224,6 +224,64 @@ def forecast_days(
         total = total + weights[hour] * model.predictor.ahead(state, hour + 1).exp()
     out: Array = total.double().cpu().numpy()
     return out
+
+
+@torch.no_grad()
+def forecast_z(
+    model: BeliefWMv6,
+    composition: Array,
+    users: NDArray[np.int64],
+    min_users: int,
+    volume_profile: Array,
+) -> tuple[Array, Array]:
+    """Errors of the Kalman forecasts in units of the standard deviation the model states.
+
+    A forecast with honest uncertainty has z-scores of unit spread, half of
+    them inside +-0.67 and nine in ten inside +-1.64.
+
+    Args:
+        model: A trained model with the Kalman gain.
+        composition: ``(T, K)`` window compositions.
+        users: ``(T,)`` users of every window.
+        min_users: Windows with fewer users are not read.
+        volume_profile: ``(per_day,)`` usual share of a day's users in each window.
+
+    Returns:
+        ``(T - 1, K)`` z-scores of every window from the window before, and
+        ``(days - 1, K)`` z-scores of every whole day from the end of the day
+        before (the day's clr coordinates are taken as the volume-weighted mean
+        of its windows' states plus the reading noise of the day's users).
+    """
+    predictor = model.predictor
+    device = model.prototypes.device
+    share = torch.from_numpy(composition).float().to(device)
+    size = torch.from_numpy(users.astype(np.float32)).to(device)
+    state, spread = predictor.filter(share[None], size[None], min_users)
+    state, spread = state[0], spread[0]
+    decay, noise = predictor.decay, predictor.noise
+    observed = centred_log(share) - predictor.usual
+    variance = predictor.spread_ahead(spread[:-1]) + noise / size[1:].clamp_min(1.0)
+    window = (observed[1:] - decay * state[:-1]) / variance.sqrt()[:, None]
+
+    per_day = volume_profile.shape[0]
+    days = composition.shape[0] // per_day
+    weights = torch.from_numpy(volume_profile).float().to(device)
+    last = torch.arange(per_day - 1, (days - 1) * per_day, per_day, device=device)
+    hours = torch.arange(1, per_day + 1, device=device)
+    at_hour = torch.stack([predictor.spread_ahead(spread[last], int(h)) for h in hours])
+    lag = (hours[:, None] - hours[None]).abs()
+    first = torch.minimum(hours[:, None], hours[None]) - 1
+    covariance = decay ** lag[:, :, None] * at_hour[first]
+    state_variance = torch.einsum("a,b,abd->d", weights, weights, covariance)
+    mean = (weights * decay**hours).sum() * state[last]
+    day_size = size[: days * per_day].view(days, per_day)
+    day_share = (share[: days * per_day].view(days, per_day, -1) * day_size[:, :, None]).sum(1)
+    day_share = day_share / day_size.sum(1).clamp_min(1.0)[:, None]
+    day_noise = noise / day_size.sum(1)[1:].clamp_min(1.0)
+    day = (centred_log(day_share[1:]) - predictor.usual - mean) / (
+        state_variance + day_noise
+    ).sqrt()[:, None]
+    return window.double().cpu().numpy(), day.double().cpu().numpy()
 
 
 @torch.no_grad()

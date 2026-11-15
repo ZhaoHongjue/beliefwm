@@ -45,7 +45,8 @@ class V6Config:
         gain: How the predictor weighs a new window against its state:
             ``"count"`` by the window's users, ``N / (N + n0)``; ``"constant"``
             one learned weight for every window; ``"none"`` the state is the
-            last window alone.
+            last window alone; ``"kalman"`` the Kalman gain, from the
+            uncertainty of the state and the noise of a window of ``N`` users.
     """
 
     input_dim: int
@@ -59,7 +60,7 @@ class V6Config:
     gain: str = "count"
 
     def __post_init__(self) -> None:
-        if self.gain not in ("count", "constant", "none"):
+        if self.gain not in ("count", "constant", "none", "kalman"):
             raise ValueError(f"unknown gain {self.gain!r}")
 
 
@@ -92,6 +93,19 @@ class CompositionPredictor(nn.Module):
     users counts as much as everything before it, a night window of thirty
     users barely moves the state, and a window with fewer than the minimum
     updates nothing (the state only decays through it).
+
+    With the ``"kalman"`` gain the same recursion also carries the variance
+    ``P`` of the state (one number, the same for every coordinate):
+
+        s_t = rho * s_{t-1} + process noise of variance q
+        y_t = s_t + reading noise of variance r / N_t
+        P_t^- = rho^2 * P_{t-1} + q
+        g_t = P_t^- / (P_t^- + r / N_t) = N_t / (N_t + r / P_t^-)
+        P_t = (1 - g_t) * P_t^-
+
+    so ``n0`` of the count gain is ``r / P^-`` frozen at its steady value, and
+    a forecast comes with a variance (:meth:`spread_ahead`). The forecast error
+    fixes ``q`` and ``r`` only up to a common factor; :meth:`set_scale` sets it.
     """
 
     def __init__(self, config: V6Config) -> None:
@@ -101,6 +115,8 @@ class CompositionPredictor(nn.Module):
         self.raw_decay = nn.Parameter(torch.tensor(2.0))
         self.raw_gain = nn.Parameter(torch.tensor(0.0))
         self.log_pseudo = nn.Parameter(torch.tensor(5.0))
+        self.log_process = nn.Parameter(torch.tensor(-4.0))
+        self.log_noise = nn.Parameter(torch.tensor(1.0))
 
     @property
     def decay(self) -> Tensor:
@@ -111,6 +127,16 @@ class CompositionPredictor(nn.Module):
     def pseudo_count(self) -> Tensor:
         """``n0``: the users a window needs to count as much as the carried state."""
         return self.log_pseudo.exp()
+
+    @property
+    def process(self) -> Tensor:
+        """``q``: variance of what one window adds to the state."""
+        return self.log_process.exp()
+
+    @property
+    def noise(self) -> Tensor:
+        """``r``: variance of a window's reading of the state, times its users."""
+        return self.log_noise.exp()
 
     def gain(self, users: Tensor) -> Tensor:
         """Weight of a window of ``users`` users against the carried state, same shape."""
@@ -131,18 +157,65 @@ class CompositionPredictor(nn.Module):
         Returns:
             ``(B, L, K)`` states.
         """
+        return self.filter(share, users, min_users)[0]
+
+    def filter(self, share: Tensor, users: Tensor, min_users: int) -> tuple[Tensor, Tensor]:
+        """The state after each window and its variance (the Kalman gain only).
+
+        Returns:
+            ``(B, L, K)`` states and ``(B, L)`` their variances; without the
+            Kalman gain the variances are those of a state that is never read.
+        """
         observed = centred_log(share) - self.usual
         decay = self.decay
-        gain = self.gain(users)
+        kalman = self.config.gain == "kalman"
+        gain = users if kalman else self.gain(users)
         current = share.new_zeros(share.shape[0], share.shape[2])
-        states = []
+        spread = (self.process / (1.0 - decay**2 + 1e-6)).expand(share.shape[0])
+        states, spreads = [], []
         for step in range(share.shape[1]):
             carried = decay * current
-            weight = gain[:, step, None]
-            updated = (1.0 - weight) * carried + weight * observed[:, step]
-            current = torch.where(users[:, step, None] >= min_users, updated, carried)
+            prior = decay**2 * spread + self.process
+            read = users[:, step] >= min_users
+            if kalman:
+                weight = prior / (prior + self.noise / users[:, step].clamp_min(1.0))
+            else:
+                weight = gain[:, step]
+            updated = (1.0 - weight[:, None]) * carried + weight[:, None] * observed[:, step]
+            current = torch.where(read[:, None], updated, carried)
+            spread = torch.where(read, (1.0 - weight) * prior, prior) if kalman else prior
             states.append(current)
-        return torch.stack(states, dim=1)
+            spreads.append(spread)
+        return torch.stack(states, dim=1), torch.stack(spreads, dim=1)
+
+    def spread_ahead(self, spreads: Tensor, horizon: int = 1) -> Tensor:
+        """Variance of the state ``horizon`` windows after states of variance ``spreads``."""
+        kept = self.decay ** (2 * horizon)
+        return kept * spreads + self.process * (1.0 - kept) / (1.0 - self.decay**2 + 1e-6)
+
+    @torch.no_grad()
+    def set_scale(self, share: Tensor, users: Tensor, min_users: int) -> float:
+        """Scale ``q`` and ``r`` so that the one-step errors of a series have unit z-scores.
+
+        The gain depends on ``q / r`` only, so the forecasts do not change.
+
+        Args:
+            share: ``(L, K)`` compositions of consecutive windows.
+            users: ``(L,)`` their users.
+            min_users: Windows with fewer users are neither read nor counted.
+
+        Returns:
+            The factor both variances were multiplied by.
+        """
+        states, spreads = self.filter(share[None], users[None], min_users)
+        predicted = self.decay * states[0, :-1]
+        variance = self.spread_ahead(spreads[0, :-1]) + self.noise / users[1:].clamp_min(1.0)
+        error = centred_log(share[1:]) - self.usual - predicted
+        counted = users[1:] >= min_users
+        factor = (error[counted] ** 2 / variance[counted, None]).mean()
+        self.log_process.add_(factor.log())
+        self.log_noise.add_(factor.log())
+        return float(factor)
 
     def ahead(self, states: Tensor, horizon: int = 1) -> Tensor:
         """Log compositions forecast ``horizon`` windows after each ``(..., K)`` state."""
