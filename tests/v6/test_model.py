@@ -125,3 +125,13 @@ def test_the_scale_of_the_noises_does_not_move_the_forecasts() -> None:
     assert torch.allclose(predictor(share[None], users[None], 10), before, atol=1e-5)
     # after scaling, the one-step z-scores of the same series have unit mean square
     assert abs(predictor.set_scale(share, users, 10) - 1.0) < 1e-3
+
+
+def test_swapped_person_loss_is_symmetric_and_trains_the_encoder() -> None:
+    model = BeliefWMv6(_config(swapped=True))
+    torch.manual_seed(0)
+    first, second = torch.randn(12, 4, 8), torch.randn(12, 4, 8)
+    loss = model.person_loss(first, second)
+    assert torch.allclose(loss, model.person_loss(second, first), atol=1e-6)
+    loss.backward()  # type: ignore[no-untyped-call]
+    assert all(p.grad is not None for p in model.encoder.parameters())

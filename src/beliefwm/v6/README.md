@@ -270,7 +270,8 @@ Five folds, three seeds:
 
 | | from 22 February (160 days) | from 1 April (122 days) |
 |---|---|---|
-| user stance R², unseen period | 0.383 | 0.393 |
+| user stance R² from the 16-d belief, unseen period | 0.383 | 0.393 |
+| user stance R² from the prototype shares, unseen period | 0.250 | 0.248 |
 | halves of a user on the same prototype (chance 0.19) | 0.61 | 0.64 |
 | NMI of prototypes with topics | 0.129 | 0.128 |
 | day-ahead KL | 0.0129 ± 0.0013 | 0.0114 ± 0.0001 |
@@ -283,7 +284,7 @@ Five folds, three seeds:
 | population filter | 0.0449 (+10%, 15 of 15) | 0.0449 (+10%, 15 of 15) |
 | prototype filter × model | 0.0452 (+9%, 15 of 15) | 0.0450 (+10%, 15 of 15) |
 
-- **The representation holds on a third corpus**: the same stance R² as on the other two, seven of eight prototypes in use.
+- **The belief space holds on a third corpus, the prototypes less so**: from the belief the stance R² is as on `russophobia` (0.39; `uk_liz_truss` 0.52, `russophobia` 0.38), but from the eight prototype shares it is 0.25 against 0.41 and 0.37 there (the R² quoted in the sections above is the one from the prototype shares). Seven of eight prototypes are in use.
 - **The forecast depends on the training period.** With the invasion weeks in it the usual composition is learned wrong, the seeds disagree (spread 0.0013) and the daily reversion is better. From April the model is ahead of it by 6% in KL but by 1% in SWD and MMD, as on `russophobia`; one fold of five is still lost. The two columns have different test days.
 - **The stance histogram is forecast better than every baseline in all 15 runs**, the cleanest of the three corpora; again the prototypes add nothing to the filter of the whole crowd.
 

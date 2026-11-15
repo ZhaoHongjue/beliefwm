@@ -237,6 +237,11 @@ def main() -> None:
     parser.add_argument("--hours", type=int, default=3)
     parser.add_argument("--no-balance", action="store_true")
     parser.add_argument("--momentum", type=float, default=0.99)
+    parser.add_argument(
+        "--swav",
+        action="store_true",
+        help="SwAV's person loss: swapped, no slow encoder (sets --momentum 0)",
+    )
     parser.add_argument("--horizons", type=int, default=1)
     parser.add_argument("--gain", choices=["count", "constant", "none", "kalman"], default="kalman")
     parser.add_argument("--runs", type=int, default=4)
@@ -309,7 +314,8 @@ def main() -> None:
         temperature=args.temperature,
         hidden=args.hidden,
         balance=not args.no_balance,
-        momentum=args.momentum,
+        momentum=0.0 if args.swav else args.momentum,
+        swapped=args.swav,
         gain=args.gain,
     )
     settings = FitConfig(

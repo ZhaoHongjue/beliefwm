@@ -42,6 +42,9 @@ class V6Config:
         hidden: Hidden width of the encoder; 0 is the linear encoder.
         balance: Whether the person target is balanced over the batch (Sinkhorn);
             otherwise it is only sharpened.
+        swapped: The person loss of SwAV: each half predicts the balanced
+            assignment of the other, both read by the encoder itself (no slow
+            encoder in the loss).
         gain: How the predictor weighs a new window against its state:
             ``"count"`` by the window's users, ``N / (N + n0)``; ``"constant"``
             one learned weight for every window; ``"none"`` the state is the
@@ -57,6 +60,7 @@ class V6Config:
     momentum: float = 0.99
     hidden: int = 0
     balance: bool = True
+    swapped: bool = False
     gain: str = "kalman"
 
     def __post_init__(self) -> None:
@@ -286,15 +290,22 @@ class BeliefWMv6(nn.Module):
             context: ``(B, S, input_dim)`` embeddings of each user's context items.
             target: ``(B, S, input_dim)`` embeddings of the same users' target items.
         """
-        belief = self.beliefs(context).mean(dim=1)
+        scores = self.scores(self.beliefs(context).mean(dim=1))
+        if self.config.swapped:
+            other = self.scores(self.beliefs(target).mean(dim=1))
+            return 0.5 * (self._cross(other.detach(), scores) + self._cross(scores.detach(), other))
         with torch.no_grad():
-            goal_belief = self.beliefs(target, slow=True).mean(dim=1)
-            scores = self.scores(goal_belief)
+            goal = self.scores(self.beliefs(target, slow=True).mean(dim=1))
+        return self._cross(goal, scores)
+
+    def _cross(self, goal_scores: Tensor, scores: Tensor) -> Tensor:
+        """Cross-entropy of the assignment from the sharpened, balanced one of ``goal_scores``."""
+        with torch.no_grad():
             if self.config.balance:
-                goal = balanced_assignment(scores, self.config.sharpening)
+                goal = balanced_assignment(goal_scores, self.config.sharpening)
             else:
-                goal = functional.softmax(scores / self.config.sharpening, dim=1)
-        return -(goal * functional.log_softmax(self.scores(belief), dim=1)).sum(dim=1).mean()
+                goal = functional.softmax(goal_scores / self.config.sharpening, dim=1)
+        return -(goal * functional.log_softmax(scores, dim=1)).sum(dim=1).mean()
 
     @torch.no_grad()
     def update_slow(self) -> None:
