@@ -229,6 +229,7 @@ def main() -> None:
         action="store_true",
         help="the person loss also reads retweets without a time, dated by their item",
     )
+    parser.add_argument("--skip-days", type=int, default=0, help="drop the corpus' first days")
     parser.add_argument("--until", type=int, default=None, help="first day after the test block")
     parser.add_argument(
         "--fold", type=int, default=None, help="expanding fold 0..4: sets --cut and --until"
@@ -274,6 +275,7 @@ def main() -> None:
     args = parser.parse_args()
 
     start, total_days = PERIODS[args.dataset]
+    start, total_days = start + 86400.0 * args.skip_days, total_days - args.skip_days
     if args.fold is not None:
         # the first half trains the first model; the second half is five test blocks
         edges = np.linspace(total_days / 2, total_days, 6).round().astype(int)

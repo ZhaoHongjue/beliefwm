@@ -25,6 +25,7 @@ HOUR = 3600.0
 PERIODS: dict[str, tuple[float, int]] = {
     "uk_liz_truss": (1654041600.0, 166),  # from 2022-06-01
     "russophobia": (1651190400.0, 240),  # from 2022-04-29, when the daily volume becomes steady
+    "ruwar": (1645488000.0, 160),  # from 2022-02-22, when the daily volume becomes steady
 }
 
 
@@ -134,7 +135,7 @@ def load_corpus(
     raw = np.load(directory / "emb_Qwen3-Embedding-0.6B.npy", mmap_mode="r")
     stance = np.load(directory / "llm_stance.npy")
     in_language = np.ones(tables.num_items, dtype=np.bool_)
-    if language:
+    if language and (tables.item_language != "").any():  # ruwar's tables carry no language
         in_language = tables.item_language == language
     if 24 % hours:
         raise ValueError(f"a window of {hours} hours does not divide a day")
