@@ -70,6 +70,52 @@ def ridge_r2(features: Array, values: Array, *, folds: int = 5, strength: float 
     return float(1 - ((values - predicted) ** 2).sum() / ((values - values.mean()) ** 2).sum())
 
 
+def graph_embedding(
+    user: NDArray[np.int64], column: NDArray[np.int64], width: int
+) -> tuple[NDArray[np.int64], Array]:
+    """Users placed by whom or what they retweeted, without any text.
+
+    The spectral embedding of the bipartite retweet graph: the leading singular
+    vectors of the degree-normalised user-by-column matrix (columns are items
+    or their authors), which is what graph methods of stance detection start from.
+
+    Args:
+        user: User of every retweet.
+        column: Item, or author, of every retweet.
+        width: Number of dimensions.
+
+    Returns:
+        The users with a retweet, and their ``(U, width)`` embedding.
+    """
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    from scipy.sparse.linalg import svds
+
+    user, column = user[column >= 0], column[column >= 0]  # an unknown author is -1
+    # a user with one retweet, or an item one user retweeted, says nothing about the graph
+    for _ in range(3):
+        keep = (np.bincount(user)[user] >= 4) & (np.bincount(column)[column] >= 2)
+        user, column = user[keep], column[keep]
+    # every separate piece of the graph has a singular value of one: keep the largest piece
+    users, row = np.unique(user, return_inverse=True)
+    _, col = np.unique(column, return_inverse=True)
+    nodes = users.size + int(col.max()) + 1
+    links = coo_matrix((np.ones(row.size), (row, users.size + col)), shape=(nodes, nodes))
+    _, piece = connected_components(links.tocsr() + links.T.tocsr(), directed=False)
+    inside = piece[row] == np.bincount(piece[row]).argmax()
+    user, column = user[inside], column[inside]
+    users, row = np.unique(user, return_inverse=True)
+    _, col = np.unique(column, return_inverse=True)
+    matrix = coo_matrix((np.ones(row.size), (row, col))).tocsr()
+    matrix.data[:] = 1.0
+    out = np.asarray(matrix.sum(1)).ravel()
+    into = np.asarray(matrix.sum(0)).ravel()
+    matrix = matrix.multiply(1 / np.sqrt(out)[:, None]).multiply(1 / np.sqrt(into)[None, :]).tocsr()
+    left, strength, _ = svds(matrix, k=min(width + 1, min(matrix.shape) - 1), random_state=0)
+    left = left[:, np.argsort(-strength)[1:]] / np.sqrt(out)[:, None]  # the first is the degree
+    return users, left / np.clip(np.linalg.norm(left, axis=1, keepdims=True), 1e-12, None)
+
+
 def user_table(
     corpus: Corpus, slot_values: Array, windows: tuple[int, int], *, min_scored: int = 5
 ) -> tuple[NDArray[np.int64], Array, Array]:

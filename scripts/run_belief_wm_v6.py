@@ -18,6 +18,7 @@ from beliefwm.v6.evaluate import (
     forecast,
     forecast_days,
     forecast_z,
+    graph_embedding,
     kl_rows,
     mmd_rows,
     mutual_information,
@@ -381,6 +382,24 @@ def main() -> None:
         out[f"user_r2_{name}"] = ridge_r2(features, stance)
         _, soft, _ = user_table(corpus, reading.slot_assignment.double().cpu().numpy(), period)
         out[f"user_r2_proto_{name}"] = ridge_r2(soft, stance)
+    # --- the same users placed by the retweet graph of the training period, without text
+    from beliefwm.reactions.tables import ReactionTables
+
+    author = ReactionTables.load(Path("outputs/reactions") / args.dataset / "tables").item_author
+    seen_retweet = corpus.retweet_window < cut
+    graph_user, graph_item = corpus.retweet_user[seen_retweet], corpus.retweet_item[seen_retweet]
+    keep, features, stance = user_table(corpus, slot_beliefs, (cut, end))
+    _, soft, _ = user_table(corpus, reading.slot_assignment.double().cpu().numpy(), (cut, end))
+    for name, column in (("items", graph_item), ("authors", author[graph_item])):
+        placed, where = graph_embedding(graph_user, column, args.belief_dim)
+        known = np.isin(keep, placed)
+        rows = np.searchsorted(placed, keep[known])
+        out[f"graph_{name}_r2_post"] = ridge_r2(where[rows], stance[known])
+        out["graph_users_share"] = float(known.mean())
+        out["user_r2_post_graph_users"] = ridge_r2(features[known], stance[known])
+        out["user_r2_proto_post_graph_users"] = ridge_r2(soft[known], stance[known])
+        both = np.concatenate([features[known], where[rows]], axis=1)
+        out[f"belief_and_graph_{name}_r2_post"] = ridge_r2(both, stance[known])
 
     entropy = -(reading.slot_assignment * reading.slot_assignment.clamp_min(1e-9).log()).sum(1)
     out["slot_effective_protos"] = float(entropy.exp().mean())
@@ -566,6 +585,41 @@ def main() -> None:
         np.add.at(histogram, (slot_day, classes), assignment)
         window_histogram = np.zeros((days, BINS, args.prototypes), dtype=np.float32)
         np.add.at(window_histogram, (corpus.slot_window[scored], classes), assignment)
+        # who speaks: every slot's user by their usual stance, the mean LLM stance of what
+        # they endorsed on other days (all days: the target; training days only: what a
+        # forecaster may know of a prototype's people)
+        event_score = corpus.stance[corpus.event_item]
+        known = ~np.isnan(event_score)
+        event_user = corpus.slot_user[corpus.event_slot][known]
+        event_day = corpus.slot_window[corpus.event_slot][known] // per_day
+        event_value = event_score[known]
+        all_assignment = reading.slot_assignment.double().cpu().numpy()
+        all_day = corpus.slot_window // per_day
+
+        def usual(events: np.ndarray) -> np.ndarray:
+            """``(days, BINS, K)`` slots by their user's stance on the other days of ``events``."""
+            who, when, value = event_user[events], event_day[events], event_value[events]
+            total = np.bincount(who, weights=value, minlength=corpus.num_users)
+            count = np.bincount(who, minlength=corpus.num_users)
+            pairs, index = np.unique(who * num_days + when, return_inverse=True)
+            day_total = np.bincount(index, weights=value)
+            day_count = np.bincount(index)
+            key = corpus.slot_user * num_days + all_day
+            at = np.minimum(np.searchsorted(pairs, key), pairs.size - 1)
+            same = pairs[at] == key
+            rest = count[corpus.slot_user] - np.where(same, day_count[at], 0)
+            rest_total = total[corpus.slot_user] - np.where(same, day_total[at], 0.0)
+            has = np.flatnonzero(rest >= 3)
+            table = np.zeros((num_days, BINS, args.prototypes))
+            bins = stance_bins(rest_total[has] / rest[has])
+            np.add.at(table, (all_day[has], bins), all_assignment[has])
+            return table
+
+        person = usual(np.ones(event_user.shape[0], dtype=np.bool_))
+        person_train = usual(event_day < args.cut)
+        person_cover = person.sum((1, 2)) / np.clip(
+            np.bincount(all_day, minlength=num_days), 1, None
+        )
         args.dump.mkdir(parents=True, exist_ok=True)
         np.savez(
             args.dump / f"{args.tag}.npz",
@@ -586,6 +640,9 @@ def main() -> None:
             stance_mass=mass,
             stance_total=total,
             stance_classes=histogram,
+            person_classes=person,
+            person_train_classes=person_train,
+            person_cover=person_cover,
             **{f"forecast_{name}": fc for name, fc in day_forecasts.items()},
         )
     # --- the same day-ahead forecast, tilted toward the target day's news (and toward wrong days')

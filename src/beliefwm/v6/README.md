@@ -328,6 +328,80 @@ Two changes of the person loss were tried on the default model and are not adopt
 - **A soft balance** (`--balance-strength`: unbalanced transport, so that prototypes may differ in size; 1 is Sinkhorn; one seed, five folds). Stance R² from the prototype shares, unseen period, on `uk_liz_truss`: 0.409 (1), 0.382 (0.9), 0.343 (0.7), 0.462 (0.5); on `ruwar`: 0.254, 0.215, 0.216, 0.248. At 0.5 one prototype holds 65% of the `uk_liz_truss` users (2.8 effective prototypes instead of 6.7) and the forecast is no better; nothing holds on both corpora.
 - No two prototypes are closer than cosine 0.9 in any run: the "near-copies" of the Limits are alike in content, not in position.
 
+## More baselines, and what the stance forecast owes to the encoder (2026-11-15)
+
+**Day-ahead forecast of the composition against time-series baselines** (KL; fitted on each fold's training days, scored on the same test days; five folds, three seeds; computed from the dumped daily series):
+
+| | `uk_liz_truss` | `russophobia` | `ruwar` from April |
+|---|---|---|---|
+| **BeliefWMv6** | **0.0075** | **0.0440** | **0.0114** |
+| daily smoothing with reversion (a filter on days, blind to the number of users) | 0.0088 (+14%, 13 of 15) | 0.0446 (+1%, 10) | 0.0123 (+7%, 10) |
+| daily reversion | 0.0088 (+15%) | 0.0457 (+4%) | 0.0122 (+6%) |
+| exponential smoothing | 0.0106 (+29%) | 0.0520 (+15%) | 0.0134 (+15%) |
+| VAR(1) with ridge | 0.0107 (+30%) | 0.0482 (+9%) | 0.0135 (+15%) |
+| GRU on the last 7 days | 0.0130 (+42%) | 0.0533 (+17%) | 0.0153 (+25%) |
+| mean of the last 7 days | 0.0125 (+40%) | 0.0598 (+26%) | 0.0160 (+29%) |
+| persistence | 0.0106 (+29%) | 0.0618 (+29%) | 0.0157 (+27%) |
+| training mean | 0.0147 (+49%) | 0.0614 (+28%) | 0.0168 (+32%) |
+
+The model is first on every corpus. The models with more parameters (VAR, GRU) are well behind: a training period has 60 to 120 days.
+
+**User stance from the retweet graph, without text** (`graph_embedding`: the spectral embedding of the training period's user-by-item, or user-by-author, retweet graph, 16 dimensions, largest connected piece, users with four retweets; the same ridge readout on the unseen period, on the users the graph holds). R² per fold, one seed:
+
+| | BeliefWMv6, same users | graph by items | graph by authors | test users the graph holds |
+|---|---|---|---|---|
+| `uk_liz_truss` | 0.54, 0.39, 0.46, 0.26, 0.51 | 0.60, 0.36, 0.37, 0.15, 0.38 | 0.59, 0.37, 0.35, 0.16, 0.37 | 69% |
+| `russophobia` | 0.60, 0.61, 0.41, 0.49, 0.40 | 0.12, −0.32, 0.38, −3.53, 0.25 | 0.26, 0.47, 0.41, 0.08, −0.02 | 33% |
+| `ruwar` from April | 0.48, 0.57, 0.50, 0.52, 0.49 | 0.28, 0.26, 0.32, 0.19, 0.22 | 0.32, 0.31, 0.35, 0.25, 0.26 | 75% |
+
+The encoder reads stance better than the graph in 13 of 15 folds, places the users and items the graph has never seen, and is steadier (the graph's readout breaks where it holds few users).
+
+**The stance forecast does not need the encoder.** The best forecast of the LLM stance histogram is the filter of the histogram's own history (`population filter`), which never touches the encoder; splitting it by prototype and weighting by the forecast composition ties with it, for 8, 16 and 32 prototypes (day ahead, W1, one seed):
+
+| | `uk_liz_truss` | `russophobia` | `ruwar` from April |
+|---|---|---|---|
+| population filter | 0.0809 | 0.1564 | 0.0508 |
+| prototype filter × model, 8 / 16 / 32 prototypes | 0.0820 / 0.0828 / 0.0847 | 0.1535 / 0.1539 / 0.1543 | 0.0509 / 0.0508 / |
+| prototype filter × the day's true composition, 16 prototypes | 0.0795 | 0.1384 | 0.0487 |
+
+Two ways of making the encoder necessary were tried and failed:
+
+- **No stance scores after the training period** (then the population filter cannot run; each prototype keeps its training histogram and the forecast composition mixes them). Against the training histogram: −4% (`uk_liz_truss`), +2% (`russophobia`), +2% (`ruwar`); with the day's true composition +2%, +15%, +1%.
+- **Who speaks instead of what is said**: the target is the histogram of the speakers' usual stance (a user's mean stance on the training days, the day itself left out; 39% to 61% of a test day's speakers have one), each prototype has a fixed histogram of its people, so all change must come from the composition. Day ahead, W1, 16 prototypes:
+
+| | `uk_liz_truss` | `russophobia` | `ruwar` from April |
+|---|---|---|---|
+| training histogram | 0.0556 | 0.0747 | 0.0189 |
+| persistence | 0.0342 | 0.0913 | 0.0150 |
+| filter of the target's own history | 0.0338 | 0.0706 | 0.0145 |
+| prototypes' people × model forecast | 0.0553 | 0.0729 | 0.0202 |
+| prototypes' people × the day's true composition | 0.0476 | 0.0593 | 0.0150 |
+
+On `uk_liz_truss` and `ruwar` even the true composition does not beat persistence: the prototypes do not resolve the speakers' stance within a day's crowd. On `russophobia` the true composition is the best of all, but the forecast one is not better than the training histogram.
+
+- **A longer time scale.** A day's histogram rests on about 70 effective tweets (64 to 143 over the corpora), so its floor, the error left when the day's tweets are redrawn, is high; over blocks of days the floor falls and the room between it and the better of persistence and the training histogram grows (second half of each corpus, events):
+
+| block | `uk_liz_truss`: floor | room | `russophobia`: floor | room | `ruwar` from April: floor | room |
+|---|---|---|---|---|---|---|
+| 1 day | 0.058 | 35% | 0.072 | 37% | 0.039 | 27% |
+| 3 days | 0.044 | 46% | 0.063 | 49% | 0.029 | 31% |
+| 7 days | 0.034 | 49% | 0.056 | 54% | 0.022 | 37% |
+| 14 days | 0.023 | 65% | 0.052 | 49% | 0.016 | 49% |
+
+But the composition does not fill that room. With the fold-0 models and the whole second half as test, a stance state per prototype mixed by **the composition that came** against one state for the whole crowd (8 prototypes; 16 are alike):
+
+| block | `uk_liz_truss` | `russophobia` | `ruwar` from April |
+|---|---|---|---|
+| 1 day | +1% | +13% | +2% |
+| 2 days | +2% | +13% | +1% |
+| 3 days | −8% | +12% | +2% |
+| 7 days | −15% | +14% | 0% |
+| 14 days | −12% | +9% | |
+
+(few blocks at 7 and 14 days.) `russophobia` is also the corpus whose effective number of tweets does not grow with the block (64 a day, 107 a fortnight): the same few tweets dominate it for weeks.
+
+**What this says.** A change of the crowd's stance has two parts: who speaks (the shares of the prototypes) and what the same people endorse (the stance inside a prototype). The model is built on the first: the person loss makes the belief invariant to what changes from day to day. On `uk_liz_truss` and `ruwar` the stance histogram moves almost only by the second part, at every time scale; on `russophobia` the first part carries about 13% of what a forecast can gain, and the model's forecast of the composition, 4% better than the daily reversion there, is not good enough to collect it. So the forecast of the composition and the forecast of the LLM stance are two problems, and only the first is the model's.
+
 ## BeliefWMv1 on the same data (`--baseline v1`)
 
 BeliefWMv1 with its own losses and recipe (sliced Wasserstein prediction, RDMReg, user consistency; 60 epochs), given the same frozen embeddings, a linear encoder (with v1's non-negative output) and the same 3-hour windows. v1 has no prototypes; eight are fitted by k-means on its training beliefs so that the same scores apply. Five folds, three seeds.
