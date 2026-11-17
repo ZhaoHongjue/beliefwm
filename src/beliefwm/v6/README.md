@@ -8,10 +8,11 @@ v6/
 ├── model.py     BeliefWMv6: linear encoder, slow copy, prototypes; CompositionPredictor
 ├── fit.py       training: a batch of users (person loss) and runs of windows (dynamics loss)
 ├── evaluate.py  readings of a trained model and their scores
+├── selfsup.py   person losses without prototypes: contrastive, JEPA, invariance + RDMReg / SIGReg
 └── report.py    the figures and the HTML report
 ```
 
-Scripts: `scripts/run_belief_wm_v6.py` (train one model and print every score; `--fold k` for the expanding folds), `scripts/report_belief_wm_v6.py` (the report of a saved model), and for the news tests `scripts/embed_news.py`, `scripts/fetch_gdelt_gkg.py` and `scripts/build_gdelt_news.py`. It reads the reaction tables and Qwen3 embeddings of [`reactions`](../reactions/README.md).
+Scripts: `scripts/run_belief_wm_v6.py` (train one model and print every score; `--fold k` for the expanding folds), `scripts/run_belief_ssl.py` (the prototype-free person losses), `scripts/report_belief_wm_v6.py` (the report of a saved model), and for the news tests `scripts/embed_news.py`, `scripts/fetch_gdelt_gkg.py` and `scripts/build_gdelt_news.py`. It reads the reaction tables and Qwen3 embeddings of [`reactions`](../reactions/README.md).
 
 ## The model
 
@@ -402,6 +403,65 @@ But the composition does not fill that room. With the fold-0 models and the whol
 
 **What this says.** A change of the crowd's stance has two parts: who speaks (the shares of the prototypes) and what the same people endorse (the stance inside a prototype). The model is built on the first: the person loss makes the belief invariant to what changes from day to day. On `uk_liz_truss` and `ruwar` the stance histogram moves almost only by the second part, at every time scale; on `russophobia` the first part carries about 13% of what a forecast can gain, and the model's forecast of the composition, 4% better than the daily reversion there, is not good enough to collect it. So the forecast of the composition and the forecast of the LLM stance are two problems, and only the first is the model's.
 
+## Person losses without prototypes (2026-11-16)
+
+The same two halves of a user's retweets, the same linear encoder, another loss (`beliefwm.v6.selfsup`, `scripts/run_belief_ssl.py`). The question: is it the split of a user's retweets that makes the beliefs carry stance, or the Sinkhorn prototypes?
+
+| `--loss` | What it does | What keeps it from collapsing |
+|---|---|---|
+| `v6` | the person loss of BeliefWMv6, without the dynamics loss (reference) | Sinkhorn balance, slow encoder |
+| `infonce` | the two halves of a user are a positive pair, the batch's other users the negatives | the negatives |
+| `jepa` | a small predictor maps one half to the other as a slow copy of the encoder reads it (cosine error) | slow encoder and stop-gradient |
+| `reg --reg rdmreg` | the two halves are pulled together directly (LeJEPA / LeVJEPA: no slow copy, no stop-gradient, no predictor), plus RDMReg on each half | the sparse non-negative target of Rectified LpJEPA |
+| `reg --reg sigreg` | the same with SIGReg | the isotropic Gaussian target of LeJEPA |
+| `pca` | the leading principal directions of the training items (reference: nothing learned from people) | |
+
+A half's belief is the encoder's output averaged over its 16 items; with RDMReg it is rectified after the average (the mean of sixteen rectified items is almost never zero). The unit-length embeddings are multiplied by `sqrt(1024)` before the encoder: without it a linear map cannot reach the unit variance both regularisers ask for within the training steps, and the regulariser stays unmet.
+
+No prototypes are fitted, so every score is read from the beliefs: `user stance R²` as above from the mean belief, `halves` the cosine of two halves of a user against halves of two users, `topic share` the share of the items' belief variance between the 30 topic clusters, `directions in use` the effective rank of the users' beliefs.
+
+```bash
+uv run python scripts/run_belief_ssl.py --fold 0 --loss reg --reg rdmreg --reg-weight 0.1
+uv run python scripts/run_belief_ssl.py --fold 0 --loss infonce --temperature 0.05
+scripts/run_belief_ssl_queue.sh jobs.txt             # lines of "<tag> <arguments>", one run per GPU
+uv run python scripts/tabulate_belief_ssl.py uk_      # pools outputs/ssl/logs/<tag>_f<fold>_s<seed>.json
+```
+
+**Everything below is one seed** (seed 0) over the five folds; the runs on three corpora with three seeds were stopped before they finished.
+
+### 16 dimensions
+
+| | `uk_liz_truss`: stance R² seen | unseen | halves: same user / two users | topic share | directions in use (of 16) | `russophobia`: stance R² unseen |
+|---|---|---|---|---|---|---|
+| v6 person loss | 0.689 | 0.533 | 0.82 / 0.60 | 0.28 | 4.6 | 0.387 |
+| invariance + RDMReg, weight 0.1 | 0.695 | 0.521 | 0.98 / 0.85 | 0.28 | 3.2 | 0.404 |
+| JEPA | 0.645 | 0.496 | 0.98 / 0.92 | 0.44 | 3.3 | 0.406 |
+| InfoNCE, temperature 0.05 | 0.699 | 0.488 | 0.83 / 0.66 | 0.11 | 12.3 | 0.446 |
+| PCA | 0.507 | 0.477 | 0.62 / 0.53 | 0.52 | 12.9 | 0.253 |
+| invariance + SIGReg, weight 0.1 | 0.541 | 0.445 | 0.23 / 0.00 | 0.22 | 15.9 | |
+
+- **Every loss trains without collapse, and none is clearly better than the v6 person loss.** On `uk_liz_truss` the order is v6, RDMReg, JEPA, InfoNCE, PCA, SIGReg within 0.09; on `russophobia` InfoNCE is first and v6 last of the learned ones, and all are far above PCA. With one seed these orders are not established.
+- **RDMReg works best when it is not met.** At weight 0.1 about 70% of the coordinates are zero and three directions are in use; the regulariser only keeps the beliefs from collapsing to a point. At weight 1, nearer its target, the unseen R² falls (0.48), and below 0.1 it falls faster (0.43 at 0.07, 0.38 at 0.05). Laplace and Gaussian targets (`--shape 1`, `2`) are alike (0.521, 0.524).
+- **SIGReg fills all 16 directions** and the two halves of a user then agree little (cosine 0.2 to 0.4): most of the directions it forces open carry nothing stable about the person. Fewer dimensions do not help (0.12 with 4, 0.36 with 8).
+
+### Tuning InfoNCE and RDMReg (`uk_liz_truss`)
+
+One factor at a time from the two rows above (44 settings). Within 0.01 of the base: weight decay (1e-2, 1e-1), 4,096 users per batch, 2,000 or 12,000 steps, and for InfoNCE the temperature (0.02 to 0.1) and the learning rate. Worse: an MLP encoder (InfoNCE 0.31, RDMReg 0.38, with the seen-period score unchanged: it overfits), 8 or 32 items per half, RDMReg with learning rate 3e-3 (0.44) or a sparser target (`--mean-shift -1`: 0.48). A projector between the belief and the loss helps InfoNCE a little (0.50 to 0.51). Only the width of the belief moves the score:
+
+| belief width | PCA | v6 person loss | InfoNCE | RDMReg (best weight) |
+|---|---|---|---|---|
+| 16 | 0.477 | 0.533 | 0.488 | 0.521 |
+| 32 | 0.563 | 0.557 | 0.512 | 0.542 |
+| 64 | 0.622 | 0.605 | 0.538 (0.568 with a projector) | 0.554 (0.611 with a projector) |
+| 128 | 0.652 | 0.629 | 0.570 | 0.571 |
+| 256 | 0.657 | | 0.602 | 0.591 |
+
+- **At equal width PCA is as good as or better than every learned encoder from 32 dimensions on.** The person losses are ahead of it only at 16. A ridge readout of the LLM stance from the beliefs rewards how much of the text embedding is kept, and the stance is linearly readable from the text; a person loss throws information away. This score cannot rank these losses.
+- RDMReg gains little from width because it uses 3 to 6 directions at any width; with a projector the belief is no longer under the sparse constraint (26 directions in use at 64) and it reaches v6 and PCA.
+- What the person losses do change is elsewhere: the share of topic in the beliefs (PCA 0.52 at 16 dimensions, InfoNCE 0.11) and how alike the two halves of a user are.
+
+**What this leaves open.** All of these losses encode one relation, that a person agrees with themselves, against random other users as negatives, and are scored by one proxy. Which analyses the representation is for (who approves of what, how a group answers a proposition, how groups move, who influences whom) should fix what must be near in the space and which pairs a loss contrasts; that, and data with explicit agreement and disagreement (Polis, Community Notes), is taken up in a new repository.
+
 ## BeliefWMv1 on the same data (`--baseline v1`)
 
 BeliefWMv1 with its own losses and recipe (sliced Wasserstein prediction, RDMReg, user consistency; 60 epochs), given the same frozen embeddings, a linear encoder (with v1's non-negative output) and the same 3-hour windows. v1 has no prototypes; eight are fitted by k-means on its training beliefs so that the same scores apply. Five folds, three seeds.
@@ -431,3 +491,4 @@ v1's predictor, which pushes the crowd of users forward, is worse than repeating
 - **The forecast is of who speaks, not of how negative the day is**: a fixed readout from the composition to the LLM stance does not hold over time (on `uk_liz_truss` it explains 46% of the day's mean stance before the mini-budget and is worse than nothing after). The stance histogram can be forecast better than its baselines only with a filtered stance state, and that state works as well without the prototypes.
 - **Four of the eight prototypes are near-copies** of the majority camp (the balance constraint).
 - Three corpora, one language model's embeddings. The sweeps of K and of the belief dimension have one seed.
+- **Read from the beliefs, the user stance does not need the person loss beyond 16 dimensions**: PCA of the text embeddings reads it as well at 32 and better from 64 (see "Person losses without prototypes"). The advantage of the model over text alone in the tables above is in the prototypes.

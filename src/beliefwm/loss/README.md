@@ -6,6 +6,7 @@ The three losses the belief world model trains on, as pure functions of tensors.
 loss/
 ├── prediction.py        predicted crowd vs observed crowd
 ├── anticollapse.py      the beliefs' distribution vs a fixed sparse target
+├── sigreg.py            the beliefs' distribution vs an isotropic Gaussian
 ├── user_consistency.py  one person's posts together, different people apart
 ├── volume.py            predicted vs observed change in the number of active users
 └── slicing.py           random projection directions shared by the sliced losses
@@ -25,6 +26,10 @@ Both crowds are projected onto random unit directions (256 by default) and their
 ## Anti-collapse: RDMReg
 
 A world model trained only to predict its own next state can win by encoding every post the same way. Instead of a stop-gradient or a slowly-updated target network, the beliefs of all posts in a batch must be distributed like a fixed target: the **Rectified Generalized Gaussian** `ReLU(X)`, `X ~ GN_p(mean_shift, σ)`, with `σ` solved so the rectified variable has unit variance. The default `p = 1`, `mean_shift = 0` makes half of each coordinate exactly zero. The loss is a sliced two-sample Wasserstein-2 distance between the batch and a fresh target sample of the same size (Rectified LpJEPA, Kuang et al.).
+
+## Anti-collapse, dense: SIGReg
+
+The regulariser of LeJEPA and LeVJEPA, used only by the prototype-free person losses of [`v6`](../v6/README.md). The batch is projected onto random unit directions and, along each, its empirical characteristic function is compared with a standard Gaussian's (the Epps-Pulley statistic, trapezoidal quadrature on 17 frequencies in `[0, 3]`), times the batch size as in the LeJEPA reference code. Its target is dense and signed where RDMReg's is sparse and non-negative.
 
 ## User consistency
 
@@ -62,4 +67,4 @@ For the same inputs and seeds, every value and gradient is identical: the sliced
 
 ## Not here
 
-SIGReg, the VICReg variance and covariance terms, window-state matching, split-half consistency, nuisance decorrelation and flow matching — none were part of the old final configuration.
+The VICReg variance and covariance terms, window-state matching, split-half consistency, nuisance decorrelation and flow matching — none were part of the old final configuration.
