@@ -620,6 +620,11 @@ def main() -> None:
         person_cover = person.sum((1, 2)) / np.clip(
             np.bincount(all_day, minlength=num_days), 1, None
         )
+        surprise = {}
+        if args.gain == "kalman":
+            # how far every window and day fell from its forecast, in its stated spreads
+            window_surprise, day_surprise = forecast_z(model, comp, users, floor, volume_profile)
+            surprise = {"window_z": window_surprise, "day_z": day_surprise}
         args.dump.mkdir(parents=True, exist_ok=True)
         np.savez(
             args.dump / f"{args.tag}.npz",
@@ -643,6 +648,7 @@ def main() -> None:
             person_classes=person,
             person_train_classes=person_train,
             person_cover=person_cover,
+            **surprise,
             **{f"forecast_{name}": fc for name, fc in day_forecasts.items()},
         )
     # --- the same day-ahead forecast, tilted toward the target day's news (and toward wrong days')
